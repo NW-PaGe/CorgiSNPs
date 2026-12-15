@@ -3,9 +3,8 @@
 # Build (from assets/validation/):
 #   docker build -t corgisnps-validation .
 #
-# The image runs run_validation.sh, so arguments are: OUTDIR CORGISNPS_DIR [CORGISNPS_DIR ...]
-#   docker run --rm -v "$PWD:/data" -e TRUTH=s3://bucket/truth_dataset \
-#       corgisnps-validation validation_out s3://bucket/corgisnps/run1 s3://bucket/corgisnps/run2
+# The image runs run_validation.sh: arguments are TRUTH RUN OUTDIR. Use docker_run_validation.sh
+# to run it with local paths mounted and AWS credentials passed in (see README.md).
 #
 # Python 3.11 + scipy 1.11: vcfTools.py imports scipy.stats.binom_test, which scipy removed in 1.12.
 FROM python:3.11-slim
@@ -33,7 +32,8 @@ RUN chmod +x script/run_validation.sh script/validate_corgisnps.py \
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# Relative paths (OUTDIR, truth_dataset, corgisnps_runs) resolve here; mount a host directory on it
-WORKDIR /data
+# S3 downloads go to $WORK_DIR; docker_run_validation.sh mounts a host directory here
+ENV WORK_DIR=/work
+WORKDIR /work
 
 ENTRYPOINT ["run_validation.sh"]

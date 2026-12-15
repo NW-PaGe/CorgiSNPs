@@ -19,8 +19,8 @@ A clade's directory is the one holding its reference. Its converted MycoSNP CSV 
 that directory (mycosnp_full.csv, with a .build.json record) and gVCF masks go to
 <truth>/validation_cache, so every later validation against the same truth dataset reuses them.
 
-CorgiSNPs output directory
---------------------------
+CorgiSNPs output directory (one run)
+-----------------------------------
     *CorgiSNPs-summary.csv, *_full.csv.gz (or *_full.csv) and the per-sample tagged VCFs, anywhere below.
 """
 
@@ -161,7 +161,7 @@ def resolve_truth(root: str, mirror: str, default_references: str,
 
 
 # ---------------------------------------------------------------------------
-# CorgiSNPs output directories
+# CorgiSNPs output directory
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -171,25 +171,25 @@ class CorgiInputs:
     vcfs: List[str] = field(default_factory=list)
 
 
-def resolve_corgi(roots: Sequence[str], mirror_root: str, vcf_patterns: Sequence[str]) -> CorgiInputs:
+def resolve_corgi(root: str, mirror: str, vcf_patterns: Sequence[str]) -> CorgiInputs:
+    """Find (downloading from S3 into `mirror` if needed) the inputs in one CorgiSNPs output directory."""
     inputs = CorgiInputs()
-    for root in roots:
-        source = Source(root, os.path.join(mirror_root, slug(root)))
-        source.fetch([CORGI_SUMMARY, *CORGI_FULL, *vcf_patterns])
-        summaries = source.find(CORGI_SUMMARY)
-        if not summaries:
-            raise SystemExit("No {} under {}".format(CORGI_SUMMARY, root))
-        if len(summaries) > 1:
-            LOG.warning("%d CorgiSNPs summaries under %s; using all: %s", len(summaries), root, ", ".join(summaries))
-        full = {}  # one file per table: plain if both plain and gzipped exist
-        for pattern in reversed(CORGI_FULL):
-            for path in source.find(pattern):
-                full.setdefault(path[:-3] if path.endswith(".gz") else path, path)
-        if not full:
-            LOG.warning("No CorgiSNPs full.csv files under %s; SNP comparisons will not include it", root)
-        vcfs = sorted({p for pattern in vcf_patterns for p in source.find(pattern)})
-        LOG.info("CorgiSNPs %s: %d summary, %d full.csv, %d VCF file(s)", root, len(summaries), len(full), len(vcfs))
-        inputs.summaries += summaries
-        inputs.full_csvs += sorted(full.values())
-        inputs.vcfs += vcfs
+    source = Source(root, mirror)
+    source.fetch([CORGI_SUMMARY, *CORGI_FULL, *vcf_patterns])
+    summaries = source.find(CORGI_SUMMARY)
+    if not summaries:
+        raise SystemExit("No {} under {}".format(CORGI_SUMMARY, root))
+    if len(summaries) > 1:
+        LOG.warning("%d CorgiSNPs summaries under %s; using all: %s", len(summaries), root, ", ".join(summaries))
+    full = {}  # one file per table: plain if both plain and gzipped exist
+    for pattern in reversed(CORGI_FULL):
+        for path in source.find(pattern):
+            full.setdefault(path[:-3] if path.endswith(".gz") else path, path)
+    if not full:
+        LOG.warning("No CorgiSNPs full.csv files under %s; SNP comparisons will not run", root)
+    vcfs = sorted({p for pattern in vcf_patterns for p in source.find(pattern)})
+    LOG.info("CorgiSNPs %s: %d summary, %d full.csv, %d VCF file(s)", root, len(summaries), len(full), len(vcfs))
+    inputs.summaries = summaries
+    inputs.full_csvs = sorted(full.values())
+    inputs.vcfs = vcfs
     return inputs

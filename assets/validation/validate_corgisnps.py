@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-Validate CorgiSNPs against MycoSNP (accuracy) and against itself across runs (precision).
+Validate one CorgiSNPs run against MycoSNP (accuracy) and against itself (precision).
 
-Python: 3.8+ (no third-party dependencies)
+Python: 3.8+; the MycoSNP converter needs scipy < 1.12 (scipy.stats.binom_test).
 
 Components
 ----------
-Accuracy  : each accuracy sample's CorgiSNPs result(s) are compared to MycoSNP ("truth").
-Precision : each precision sample's CorgiSNPs replicates (same sample, different runs) are
-            compared pairwise to each other.
+Accuracy  : each accuracy sample's CorgiSNPs result is compared to MycoSNP ("truth"). When the run
+            has several replicates of a sample, exactly one is used: the first by natural sort of
+            the CorgiSNPs sample names (e.g. S-rep2 before S-rep10). The choice ignores QC and
+            results, so it is the same in every run that names its replicates the same way; if the
+            chosen replicate fails QC the sample is excluded, not replaced by another replicate.
+            accuracy_results.csv lists the replicate used and those not used.
+Precision : each precision sample's CorgiSNPs replicates within the run are compared pairwise.
 
 Comparisons
 -----------
@@ -52,14 +56,14 @@ snp_disagreement_summary.csv counts the assessments per sample.
 Reusing work across runs
 ------------------------
 Files derived only from MycoSNP inputs (the converted MycoSNP wide CSVs and the gVCF masks) are
-kept in --cache-dir and reused by later runs with the same MycoSNP inputs and settings, e.g. when
-validating several CorgiSNPs runs. Entries are keyed on the inputs' paths, sizes and modification
+kept in --cache-dir and reused by later runs with the same MycoSNP inputs and settings, so
+validating the next CorgiSNPs run against the same truth dataset skips that work. Entries are keyed on the inputs' paths, sizes and modification
 times plus every setting that affects them, so a changed input or setting is never served stale.
 
 Input locations
 ---------------
---truth DIR|s3://... and --corgi DIR|s3://... point at a MycoSNP truth dataset and CorgiSNPs output
-directories; the individual input files are found inside them (layouts: corgisnps_validation/sources.py).
+--truth DIR|s3://... and --corgi DIR|s3://... point at a MycoSNP truth dataset and one CorgiSNPs run's
+output directory; the individual input files are found inside them (layouts: corgisnps_validation/sources.py).
 For S3, only the needed files are downloaded, into --truth-local / --corgi-local, and only when not
 already up to date. Each clade's MycoSNP conversion is built once into its truth directory. Explicit
 input options (--key, --myco-*, --corgi-*) still work and take precedence.
@@ -112,10 +116,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     g.add_argument("--truth-references",
                    help="clade,vcf,reference CSV naming each clade's reference file (default: the truth "
                         "dataset's myco_variants.csv, else {})".format(DEFAULT_REFERENCES))
-    g.add_argument("--corgi", nargs="+", default=[],
-                   help="CorgiSNPs output director(ies); several are validated together (e.g. precision runs)")
-    g.add_argument("--corgi-local", default="corgisnps_runs",
-                   help="Parent directory for local copies of S3 --corgi directories (default: %(default)s)")
+    g.add_argument("--corgi", help="CorgiSNPs output directory of the run to validate")
+    g.add_argument("--corgi-local", default="corgisnps_run",
+                   help="Local copy of an S3 --corgi directory (default: %(default)s)")
     g.add_argument("--corgi-vcf-include", nargs="+", default=["*tagged*.vcf.gz"],
                    help="Which CorgiSNPs VCFs to use as evidence with --corgi (default: %(default)s)")
 
@@ -125,7 +128,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "analyses (clade;fks1;snps or all; blank = all). Default with --truth: its validation_key.csv")
 
     g = p.add_argument_group("CorgiSNPs (under validation)")
-    g.add_argument("--corgi-summary", nargs="+", default=[], help="CorgiSNPs-summary.csv file(s), one per run")
+    g.add_argument("--corgi-summary", nargs="+", default=[], help="CorgiSNPs-summary.csv file(s) of the run")
     g.add_argument("--corgi-full", nargs="*", default=[], help="CorgiSNPs full.csv file(s) (any run / clade)")
     g.add_argument("--corgi-vcf", nargs="*", default=[],
                    help="Optional CorgiSNPs per-sample VCF(s) (e.g. freebayes) or directories containing them, "

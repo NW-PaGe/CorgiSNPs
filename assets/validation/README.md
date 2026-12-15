@@ -1,69 +1,172 @@
 # CorgiSNPs validation
 
-Validates CorgiSNPs against MycoSNP (accuracy) and against itself across runs (precision): clade,
-FKS1 hotspot mutations and genome-wide SNPs.
+Validates one CorgiSNPs run against MycoSNP, the reference ("truth") pipeline, and against itself:
 
-## Run
+- **Accuracy**: for each accuracy sample, does CorgiSNPs report the same clade, FKS1 hotspot
+  mutations and genome-wide SNPs as MycoSNP?
+- **Precision**: for each precision sample sequenced more than once in the run, do its CorgiSNPs
+  replicates agree with each other?
+
+Each run is validated on its own. To compare runs, validate each one against the same truth
+dataset and compare their `validation_summary.csv` files.
+
+## Quick start
 
 ```bash
-# Truth dataset and CorgiSNPs output directories can each be local or on S3
-TRUTH=s3://bucket/truth_dataset bash script/run_validation.sh validation_out \
-    s3://bucket/corgisnps/run1 s3://bucket/corgisnps/run2
+# Validate a run; each input can be a local directory or s3://
+./docker_run_validation.sh s3://bucket/truth_dataset s3://bucket/corgisnps/run1 results/run1
 ```
 
-or directly:
+This uses the published image `public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1`. To use your own
+build, run `docker build -t corgisnps-validation .` in this directory, then
+`export IMAGE=corgisnps-validation`.
+
+Without Docker you need Python 3.8+, `scipy<1.12` and the AWS CLI if any input is on S3:
 
 ```bash
-python3 script/validate_corgisnps.py --truth truth_dataset --corgi corgi_run1/ corgi_run2/ \
-    --outdir validation_out --snp-details
+bash run_validation.sh TRUTH RUN OUTDIR
 ```
 
-Only the files the validation reads are downloaded from S3, and only when not already present and
-current. The first run against a truth dataset builds each clade's MycoSNP results once:
+Options after the three paths are passed to `validate_corgisnps.py` (e.g. `--min-depth 15`); see
+`python3 validate_corgisnps.py --help`.
 
-| Built file | Location |
+## Setting up
+
+### 1. The truth dataset
+
+A directory (local or S3) holding the MycoSNP results for the validation samples and the key
+saying how each sample is used. Set it up once and reuse it for every run:
+
+```
+truth_dataset/
+├── validation_key.csv                       which samples to validate, and how (below)
+├── myco_variants.csv                        optional: clade -> reference file name
+│                                            (default: myco_variants.csv in this directory)
+├── pre-mycosnp/<...>pre-mycosnp-summary.csv MycoSNP clade calls (Sample, Subtype_Closest_Match)
+├── fks1/<...>_fks1.csv                      MycoSNP FKS1 variants (sample_id, region, mutation)
+└── clade-specific/<clade dir>/              one per clade, e.g. clade_I/
+    ├── <reference>.fna[.gz]                 the reference named in myco_variants.csv
+    └── results/
+        ├── combined/finalfiltered/finalfiltered.vcf.gz
+        └── samples/<sample>/variant_calling/haplotypecaller/<sample>.g.vcf.gz
+```
+
+The `clade-specific/` directories are a MycoSNP run per clade, with each clade's samples aligned
+to that clade's reference. The HaplotypeCaller gVCFs are optional. When they are present, the
+validation uses them to tell where MycoSNP had enough reads to make a call (see the process below).
+
+**`validation_key.csv`** lists every sample to validate:
+
+```csv
+sample,component,analyses
+AR1101,accuracy,all
+AR1102,both,clade;snps
+AR1103,precision,fks1
+```
+
+| Column | Values |
 |---|---|
-| Converted MycoSNP calls | `<truth>/clade-specific/<clade>/mycosnp_full.csv` (+ `.build.json` record) |
-| Per-sample gVCF callability masks | `<truth>/validation_cache/` |
+| `sample` | the sample's base name as MycoSNP reports it |
+| `component` | `accuracy`, `precision` or `both` |
+| `analyses` | any of `clade`, `fks1`, `snps` separated by `;`, or `all` (blank means all) |
 
-Later runs reuse them; a file is rebuilt only when its inputs or settings change.
+Several rows for the same sample are combined, so a sample can be used for different analyses in
+each component.
 
-## Inputs
+### 2. The CorgiSNPs run
 
-**Truth dataset** (`--truth`; layout in `corgisnps_validation/sources.py`)
+The run's CorgiSNPs output directory, as written by the pipeline. The validation searches it for:
 
-```
-validation_key.csv
-myco_variants.csv                       optional: clade -> reference file name (else script/myco_variants.csv)
-clade-specific/<clade>/<reference>.fna
-clade-specific/<clade>/results/combined/finalfiltered/finalfiltered.vcf.gz
-clade-specific/<clade>/results/samples/<sample>/variant_calling/haplotypecaller/<sample>.g.vcf.gz
-fks1/.../*_fks1.csv
-pre-mycosnp/.../pre-mycosnp-summary.csv
-```
+- `*CorgiSNPs-summary.csv` (QC status, clade, FKS1 calls)
+- `*_full.csv.gz` (genome-wide calls, one file per clade reference)
+- `*tagged*.vcf.gz` (per-sample VCFs, used as read evidence for SNP differences)
 
-**CorgiSNPs output directory** (`--corgi`, one or more): `*CorgiSNPs-summary.csv`, `*_full.csv.gz`
-and the per-sample tagged VCFs (`--corgi-vcf-include`, default `*tagged*.vcf.gz`).
+CorgiSNPs sample names are linked to key samples by prefix or suffix. A name matches when it
+equals a key sample, or starts or ends with it next to `-`, `_` or `.`. For example
+`AR1101-WA-SH1347-260918` links to `AR1101`. If your names don't follow this, pass
+`--sample-regex` with a `(?P<sample>...)` group.
 
-Explicit options (`--key`, `--myco-summary`, `--myco-fks1`, `--myco-variants`, `--myco-gvcf-dir`,
-`--corgi-summary`, `--corgi-full`, `--corgi-vcf`) still work and override what is found.
+**Precision replicates** are samples that appear more than once in the run and link to the same key
+sample, e.g. `AR1102-rep1` and `AR1102-rep2`.
 
-## Outputs (`--outdir`)
+### 3. AWS access (S3 inputs only)
+
+`docker_run_validation.sh` passes every `AWS_*` variable that is set (access keys, session token,
+profile, region) into the container and mounts `~/.aws` read-only. Credentials that work for
+`aws s3 ls` on the host therefore work in the container. Only the files the validation reads are
+downloaded, into `WORK_DIR` (default `./validation_work`). Files that are already up to date are
+not downloaded again.
+
+## How the process works
+
+1. **Locate inputs.** Find the files above in the truth dataset and the run, downloading them from
+   S3 first if needed.
+2. **Link samples.** Match CorgiSNPs and MycoSNP sample names to the key samples.
+3. **Apply QC.** CorgiSNPs results whose `qc_status` is not `PASS` are excluded and listed in
+   `qc_failures.csv`. Use `--include-qc-fail` to keep them.
+4. **Choose one replicate per accuracy sample.** When the run has several replicates of an accuracy
+   sample, exactly one is compared to MycoSNP. It is the first CorgiSNPs sample name in natural
+   sort order, so numbers sort as numbers (`-rep2` before `-rep10`).
+   - The choice depends only on the names, not on file order, QC or results. Every run that names
+     its replicates the same way uses the same replicate, and a run can't score better by
+     having its best replicate picked.
+   - If the chosen replicate fails QC, the sample is excluded from accuracy and not replaced by
+     another replicate.
+   - `accuracy_results.csv` records the replicate used and those not used. All replicates are
+     still used for precision.
+5. **Compare clade and FKS1.** The CorgiSNPs `subtype` is compared to the MycoSNP
+   `Subtype_Closest_Match`, both normalised to `Clade <roman numeral>`. The CorgiSNPs FKS1 hotspot
+   (HS1–HS3) mutations are compared to MycoSNP's as sets. Synonymous MycoSNP changes are dropped,
+   because CorgiSNPs reports only MODERATE/HIGH impact changes.
+6. **Compare SNPs** (clade-specific).
+   - **Convert MycoSNP calls.** Each clade's MycoSNP `finalfiltered.vcf.gz` is converted into the
+     same per-position table as CorgiSNPs' `full.csv`, against that clade's reference. This uses
+     the unchanged upstream converter in `mycosnp_corgisnps_snpdists/`.
+   - **Mask low-coverage positions.** Positions where the sample's MycoSNP gVCF has fewer than
+     `--min-depth` (10) reads or no genotype are set to N, because MycoSNP made no real call there.
+   - **Compare.** Every position is compared: accuracy compares the chosen
+     CorgiSNPs replicate to MycoSNP, and precision compares each pair of replicates. A sample or
+     pair agrees when it has fewer than `--snp-diff-threshold` (10) alt-allele differences.
+   - **Reference mismatches.** A sample placed on different clade references by the two pipelines
+     is reported, not compared.
+7. **Gather evidence.** For each accuracy SNP difference, the read evidence from the MycoSNP gVCF
+   and the CorgiSNPs VCF is written side by side, with an assessment of which call it supports.
+8. **Report.** Everything is written to OUTDIR. Samples missing an input are listed with the reason
+   in `missing_samples.csv`; they are never dropped silently.
+
+### Reused work
+
+The first validation against a truth dataset builds each clade's converted MycoSNP calls
+(`clade-specific/<clade>/mycosnp_full.csv`, with a `.build.json` record) and the gVCF masks
+(`validation_cache/`). These are written into the local truth directory, or into its download
+under `WORK_DIR` for an S3 truth dataset. Later runs reuse them, so keep the same `WORK_DIR` between
+runs. A file is rebuilt only when its inputs or settings change. When running in Docker, a local
+truth directory is mounted writable for this reason.
+
+## Outputs (OUTDIR)
 
 | File | Contents |
 |---|---|
-| `validation_summary.csv` | agreements / comparisons per metric |
-| `accuracy_results.csv`, `precision_results.csv` | one row per sample / replicate pair |
-| `snp_differences.csv` | every SNP difference (`--snp-details`) |
+| `validation_summary.csv` | agreements / comparisons for each metric: the headline results |
+| `accuracy_results.csv` | one row per accuracy sample: replicate used, clade, FKS1 and SNP results |
+| `precision_results.csv` | one row per replicate pair |
+| `snp_differences.csv` | every SNP difference |
 | `snp_disagreement_evidence.csv` | read evidence from both pipelines at each accuracy SNP difference |
 | `snp_disagreement_summary.csv` | evidence assessments counted per sample |
-| `missing_samples.csv`, `qc_failures.csv` | samples excluded from comparisons, and why |
+| `missing_samples.csv` | samples or analyses not compared, and why |
+| `qc_failures.csv` | CorgiSNPs results failing QC |
 
-MycoSNP positions where the sample's gVCF has fewer than `--min-depth` (10) reads or no genotype
-are treated as N and not compared. See `python3 script/validate_corgisnps.py --help` for all options.
+## Files
 
-## Code
+| File | Purpose |
+|---|---|
+| `Dockerfile` | image with Python 3.11, scipy 1.11 and the AWS CLI; runs `run_validation.sh` |
+| `docker_run_validation.sh` | runs the image: mounts local paths and passes AWS credentials |
+| `run_validation.sh` | runs `validate_corgisnps.py` for one truth dataset, run and output directory |
+| `validate_corgisnps.py` | entry point and full option list (`--help`) |
+| `corgisnps_validation/` | the implementation; see its `__init__.py` for what each module does |
+| `mycosnp_corgisnps_snpdists/` | upstream MycoSNP converter and comparison rules, unchanged |
+| `myco_variants.csv` | default clade → reference file names |
 
-`validate_corgisnps.py` is the entry point; the work is in `corgisnps_validation/` (see its
-`__init__.py` for what each module does). `mycosnp_corgisnps_snpdists/` holds the upstream
-converter and comparison rules, unchanged.
+scipy is pinned below 1.12 because `vcfTools.py` uses `scipy.stats.binom_test`, which scipy 1.12
+removed.

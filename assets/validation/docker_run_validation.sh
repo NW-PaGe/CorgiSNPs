@@ -1,58 +1,50 @@
 #!/bin/bash
-# Run the CorgiSNPs validation inside its Docker image.
+# Run run_validation.sh inside the validation Docker image.
 #
-# Usage: docker_run_validation.sh OUTDIR CORGISNPS_DIR [CORGISNPS_DIR ...]
-#   Same arguments as run_validation.sh. Local paths must be inside WORKDIR (default: current
-#   directory), which is mounted at /data in the container; give them relative to WORKDIR.
+# Usage: docker_run_validation.sh TRUTH RUN OUTDIR [validate_corgisnps.py options]
+#   TRUTH   MycoSNP truth dataset directory, local or s3://
+#   RUN     CorgiSNPs output directory of the run to validate, local or s3://
+#   OUTDIR  local directory for the validation results
 #
-# Optional environment (passed through to the container):
-#   IMAGE        Docker image to run (default: the IMAGE line below)
-#   WORKDIR      host directory mounted at /data (default: current directory)
-#   TRUTH, TRUTH_LOCAL, CORGI_LOCAL, CORGI_VCF   see run_validation.sh
-#   AWS_*        every AWS_* variable that is set (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
-#                AWS_SESSION_TOKEN, AWS_PROFILE, AWS_REGION, ...) is passed into the container;
-#                ~/.aws is mounted read-only if it exists.
+# Optional environment:
+#   IMAGE     image to run (default: public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1)
+#   WORK_DIR  local directory where S3 inputs are downloaded and kept for reuse (default: ./validation_work)
+#   AWS_*     every AWS_* variable that is set (keys, session token, profile, region) is passed to the
+#             container, and ~/.aws is mounted read-only, so S3 access works as it does on the host.
 set -euo pipefail
 
-# TODO: replace with the image path, e.g. 123456789012.dkr.ecr.us-west-2.amazonaws.com/corgisnps-validation:1.0
-IMAGE=public.ecr.aws/o8h2f0o1/corgisnps-validation:1.0
+IMAGE=${IMAGE:-public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1}
 
-if [ "$IMAGE" = "<IMAGE_PATH>" ]; then
-  echo "Set IMAGE in $0 (or export IMAGE=...) to the validation image path." >&2
+if [ $# -lt 3 ]; then
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 fi
-if [ $# -lt 2 ]; then
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
-  exit 1
+TRUTH=$1
+RUN=$2
+OUTDIR=$3
+shift 3
+
+mkdir -p "$OUTDIR" "${WORK_DIR:=validation_work}"
+args=(--rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e WORK_DIR=/work
+      -v "$(realpath "$OUTDIR"):/outdir" -v "$(realpath "$WORK_DIR"):/work")
+
+# Local inputs are mounted; S3 inputs are passed as-is. The truth directory is writable because
+# each clade's converted MycoSNP calls are built into it once and reused.
+if [[ $TRUTH != s3://* ]]; then
+  args+=(-v "$(realpath "$TRUTH"):/truth")
+  TRUTH=/truth
+fi
+if [[ $RUN != s3://* ]]; then
+  args+=(-v "$(realpath "$RUN"):/run:ro")
+  RUN=/run
 fi
 
-WORKDIR=$(cd "${WORKDIR:-$PWD}" && pwd)
-
-docker_args=(--rm -v "${WORKDIR}:/data" -w /data -u "$(id -u):$(id -g)" -e HOME=/tmp)
-
-for var in TRUTH TRUTH_LOCAL CORGI_LOCAL CORGI_VCF; do
-  if [ -n "${!var:-}" ]; then
-    docker_args+=(-e "$var")
-  fi
+# AWS credentials: `-e NAME` copies the value from this shell without putting it on the command line
+for var in $(compgen -e | grep '^AWS_' || true); do
+  args+=(-e "$var")
 done
-
-# Pass every AWS_* variable set on the host (keys, session token, profile, region, ECS/IMDS
-# credential settings, ...). `-e NAME` copies the value from this environment, so secrets never
-# appear on the docker command line.
-while IFS= read -r var; do
-  docker_args+=(-e "$var")
-done < <(compgen -e | grep '^AWS_' || true)
-
-# Files that AWS_* variables point to must exist inside the container: mount them at the same path
-for var in AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_WEB_IDENTITY_TOKEN_FILE AWS_CA_BUNDLE; do
-  if [ -n "${!var:-}" ] && [ -f "${!var}" ]; then
-    docker_args+=(-v "${!var}:${!var}:ro")
-  fi
-done
-
-# Default credentials/config files; HOME is /tmp in the container
-if [ -d "${HOME}/.aws" ]; then
-  docker_args+=(-v "${HOME}/.aws:/tmp/.aws:ro")
+if [ -d "$HOME/.aws" ]; then
+  args+=(-v "$HOME/.aws:/tmp/.aws:ro")
 fi
 
-exec docker run "${docker_args[@]}" "$IMAGE" "$@"
+exec docker run "${args[@]}" "$IMAGE" "$TRUTH" "$RUN" /outdir "$@"

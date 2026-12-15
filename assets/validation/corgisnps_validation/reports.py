@@ -1,6 +1,7 @@
 """Accuracy/precision rows, summary metrics, missing-sample and QC reports, console output."""
 
 import itertools
+import re
 from collections import OrderedDict, defaultdict
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -56,10 +57,32 @@ def agreement_cell(analysis: str, analyses: Set[str], reason: str, compare) -> s
     return fmt_bool(compare())
 
 # ---------------------------------------------------------------------------
+# Accuracy replicate selection
+# ---------------------------------------------------------------------------
+
+def natural_key(name: str) -> Tuple:
+    """Sort key where 'S-2' < 'S-10': digit runs compare as numbers, text case-insensitively."""
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p.lower()) for p in re.split(r"(\d+)", name) if p)
+    return parts + ((2, 0, name),)
+
+
+def select_accuracy_replicate(records: List[CorgiRecord]) -> CorgiRecord:
+    """The one CorgiSNPs result used for a sample's accuracy comparison: the first by natural sort
+    of the CorgiSNPs sample names.
+
+    The choice depends only on the replicate names, never on file order, QC outcome or results, so
+    every run that names its replicates the same way uses the same replicate, and a run cannot score
+    better by having its best replicate chosen. If the chosen replicate fails QC the sample is
+    excluded from accuracy (corgisnps_qc_fail); another replicate is not substituted."""
+    return min(records, key=lambda r: natural_key(r.name))
+
+
+# ---------------------------------------------------------------------------
 # Result rows
 # ---------------------------------------------------------------------------
 
 def build_accuracy_rows(key, corgi, myco_clades, myco_fks1, fks1_available, pass_values, include_qc_fail):
+    """One row per accuracy sample, comparing its selected CorgiSNPs replicate to MycoSNP."""
     rows = []
     for sample, components in key.items():
         if "accuracy" not in components:
@@ -75,36 +98,39 @@ def build_accuracy_rows(key, corgi, myco_clades, myco_fks1, fks1_available, pass
             rows.append(OrderedDict([("sample", sample), ("analyses", label), ("corgisnps_sample", ""),
                                      ("evaluated", "FALSE"), ("exclusion_reason", "missing_corgisnps")]))
             continue
-        if len(records) > 1:
-            LOG.warning("Accuracy sample %s has %d CorgiSNPs results; each is compared to MycoSNP",
-                        sample, len(records))
-        for rec in records:
-            reason = ""
-            if not truth_present:
-                reason = "missing_mycosnp"
-            elif not include_qc_fail and not rec.qc_passed(pass_values):
-                reason = "corgisnps_qc_fail"
-            row = OrderedDict()
-            row["sample"] = sample
-            row["analyses"] = label
-            row["corgisnps_sample"] = rec.name
-            row["corgisnps_summary"] = rec.source
-            row["corgisnps_qc_status"] = rec.qc_status
-            row["corgisnps_qc_reason"] = rec.qc_reason
-            row["evaluated"] = fmt_bool(not reason)
-            row["exclusion_reason"] = reason
-            row["clade_corgisnps"] = rec.clade or "NA"
-            row["clade_mycosnp"] = truth_clade or "NA"
-            row["clade_mycosnp_raw"] = truth_clade_raw or ""
-            row["clade_agree"] = agreement_cell("clade", analyses, reason,
-                                                lambda: agree_vs_truth(rec.clade, truth_clade))
-            row["fks1_corgisnps"] = fmt_set(rec.fks1)
-            row["fks1_mycosnp"] = fmt_set(truth_fks1)
-            row["fks1_agree"] = agreement_cell("fks1", analyses, reason,
-                                               lambda: agree_vs_truth(rec.fks1, truth_fks1))
-            shared, corgi_only, myco_only = set_breakdown(rec.fks1, truth_fks1)
-            row["fks1_shared"], row["fks1_corgisnps_only"], row["fks1_mycosnp_only"] = shared, corgi_only, myco_only
-            rows.append(row)
+        rec = select_accuracy_replicate(records)
+        not_used = sorted((r.name for r in records if r is not rec), key=natural_key)
+        if not_used:
+            LOG.info("Accuracy sample %s: using replicate %s (not used: %s)", sample, rec.name, ", ".join(not_used))
+
+        reason = ""
+        if not truth_present:
+            reason = "missing_mycosnp"
+        elif not include_qc_fail and not rec.qc_passed(pass_values):
+            reason = "corgisnps_qc_fail"
+        row = OrderedDict()
+        row["sample"] = sample
+        row["analyses"] = label
+        row["corgisnps_sample"] = rec.name
+        row["corgisnps_replicates"] = len(records)
+        row["corgisnps_replicates_not_used"] = ";".join(not_used)
+        row["corgisnps_summary"] = rec.source
+        row["corgisnps_qc_status"] = rec.qc_status
+        row["corgisnps_qc_reason"] = rec.qc_reason
+        row["evaluated"] = fmt_bool(not reason)
+        row["exclusion_reason"] = reason
+        row["clade_corgisnps"] = rec.clade or "NA"
+        row["clade_mycosnp"] = truth_clade or "NA"
+        row["clade_mycosnp_raw"] = truth_clade_raw or ""
+        row["clade_agree"] = agreement_cell("clade", analyses, reason,
+                                            lambda: agree_vs_truth(rec.clade, truth_clade))
+        row["fks1_corgisnps"] = fmt_set(rec.fks1)
+        row["fks1_mycosnp"] = fmt_set(truth_fks1)
+        row["fks1_agree"] = agreement_cell("fks1", analyses, reason,
+                                           lambda: agree_vs_truth(rec.fks1, truth_fks1))
+        shared, corgi_only, myco_only = set_breakdown(rec.fks1, truth_fks1)
+        row["fks1_shared"], row["fks1_corgisnps_only"], row["fks1_mycosnp_only"] = shared, corgi_only, myco_only
+        rows.append(row)
     return rows
 
 
@@ -115,7 +141,7 @@ def build_precision_rows(key, corgi, pass_values, include_qc_fail):
             continue
         analyses = components["precision"]
         label = analyses_label(analyses)
-        records = corgi.get(sample, [])
+        records = sorted(corgi.get(sample, []), key=lambda r: natural_key(r.name))
         if len(records) < 2:
             LOG.warning("Precision sample %s has %d CorgiSNPs result(s); need >= 2", sample, len(records))
             rows.append(OrderedDict([("sample", sample), ("analyses", label),
@@ -228,13 +254,18 @@ def build_missing_report(key: Key, corgi: Dict[str, List[CorgiRecord]], acc_rows
                     add(sample, component, analyses, "CorgiSNPs summary", "need >= 2 CorgiSNPs results; " + detail)
                     continue
 
-            if not include_qc_fail:
+            if not include_qc_fail and component == "accuracy" and "corgisnps_qc_fail" in reasons:
+                row = sample_rows[0]
+                add(sample, component, analyses, "QC-passing CorgiSNPs result",
+                    "selected replicate {} has qc_status {} (see qc_failures.csv)".format(
+                        row["corgisnps_sample"], row["corgisnps_qc_status"]))
+                continue
+            if not include_qc_fail and component == "precision":
                 passing = [r for r in records if r.qc_passed(pass_values)]
-                needed = 1 if component == "accuracy" else 2
-                if len(passing) < needed:
+                if len(passing) < 2:
                     add(sample, component, analyses, "QC-passing CorgiSNPs result(s)",
-                        "{} of {} CorgiSNPs result(s) pass QC; need {} (see qc_failures.csv)".format(
-                            len(passing), len(records), needed))
+                        "{} of {} CorgiSNPs result(s) pass QC; need 2 (see qc_failures.csv)".format(
+                            len(passing), len(records)))
                     continue
 
             if "snps" in analyses and snps_expected:
