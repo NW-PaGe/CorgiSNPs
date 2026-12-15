@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!run_validation.sh
+!validate_corgisnps.py
+!myco_variants.csv
+!corgisnps_validation/
+!mycosnp_corgisnps_snpdists/
+**/__pycache__
+**/*.pyc
