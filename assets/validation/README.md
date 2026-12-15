@@ -13,22 +13,20 @@ dataset and compare their `validation_summary.csv` files.
 ## Quick start
 
 ```bash
-# Validate a run; each input can be a local directory or s3://
-./docker_run_validation.sh s3://bucket/truth_dataset s3://bucket/corgisnps/run1 results/run1
+# TRUTH RUN OUTDIR; TRUTH and RUN can each be a local directory or s3://
+./run_validation.sh s3://bucket/truth_dataset s3://bucket/corgisnps/run1 results/run1
 ```
 
-This uses the published image `public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1`. To use your own
-build, run `docker build -t corgisnps-validation .` in this directory, then
+`run_validation.sh` needs only Docker: it runs the validation in the image
+`public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1`, which has Python, scipy and the AWS CLI. To use
+your own build, run `docker build -t corgisnps-validation .` in this directory, then
 `export IMAGE=corgisnps-validation`.
 
-Without Docker you need Python 3.8+, `scipy<1.12` and the AWS CLI if any input is on S3:
+Options after the three paths are passed to `validate_corgisnps.py` (e.g. `--min-depth 15`). For
+the full list run `docker run --rm $IMAGE --help`.
 
-```bash
-bash run_validation.sh TRUTH RUN OUTDIR
-```
-
-Options after the three paths are passed to `validate_corgisnps.py` (e.g. `--min-depth 15`); see
-`python3 validate_corgisnps.py --help`.
+To run `validate_corgisnps.py` without Docker you need Python 3.9–3.12 with `scipy<1.12` (scipy
+1.12 removed `scipy.stats.binom_test`, used by `vcfTools.py`), plus the AWS CLI for S3 inputs.
 
 ## Setting up
 
@@ -91,10 +89,10 @@ sample, e.g. `AR1102-rep1` and `AR1102-rep2`.
 
 ### 3. AWS access (S3 inputs only)
 
-`docker_run_validation.sh` passes every `AWS_*` variable that is set (access keys, session token,
+`run_validation.sh` passes every `AWS_*` variable that is set (access keys, session token,
 profile, region) into the container and mounts `~/.aws` read-only. Credentials that work for
 `aws s3 ls` on the host therefore work in the container. Only the files the validation reads are
-downloaded, into `WORK_DIR` (default `./validation_work`). Files that are already up to date are
+downloaded, into `WORK_DIR` (default `validation_work` in the current directory). Files that are already up to date are
 not downloaded again.
 
 ## How the process works
@@ -142,8 +140,8 @@ The first validation against a truth dataset builds each clade's converted MycoS
 (`clade-specific/<clade>/mycosnp_full.csv`, with a `.build.json` record) and the gVCF masks
 (`validation_cache/`). These are written into the local truth directory, or into its download
 under `WORK_DIR` for an S3 truth dataset. Later runs reuse them, so keep the same `WORK_DIR` between
-runs. A file is rebuilt only when its inputs or settings change. When running in Docker, a local
-truth directory is mounted writable for this reason.
+runs. A file is rebuilt only when its inputs or settings change. A local truth directory is
+mounted writable in the container for this reason.
 
 ## Outputs (OUTDIR)
 
@@ -162,9 +160,8 @@ truth directory is mounted writable for this reason.
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | image with Python 3.11, scipy 1.11 and the AWS CLI; runs `run_validation.sh` |
-| `docker_run_validation.sh` | runs the image: mounts local paths and passes AWS credentials |
-| `run_validation.sh` | runs `validate_corgisnps.py` for one truth dataset, run and output directory |
+| `run_validation.sh` | validates one run in the Docker image: mounts local paths, passes AWS credentials |
+| `Dockerfile` | the image: Python 3.11, scipy 1.11, the AWS CLI; entry point `validate_corgisnps.py` |
 | `validate_corgisnps.py` | entry point and full option list (`--help`) |
 | `corgisnps_validation/` | the implementation; see its `__init__.py` for what each module does |
 | `mycosnp_corgisnps_snpdists/` | upstream MycoSNP converter and comparison rules, unchanged |
