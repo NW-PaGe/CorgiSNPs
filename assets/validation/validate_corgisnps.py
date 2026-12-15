@@ -6,12 +6,12 @@ Python: 3.8+; the MycoSNP converter needs scipy < 1.12 (scipy.stats.binom_test).
 
 Components
 ----------
-Accuracy  : each accuracy sample's CorgiSNPs result is compared to MycoSNP ("truth"). When the run
-            has several replicates of a sample, exactly one is used: the first by natural sort of
-            the CorgiSNPs sample names (e.g. S-rep2 before S-rep10). The choice ignores QC and
-            results, so it is the same in every run that names its replicates the same way; if the
-            chosen replicate fails QC the sample is excluded, not replaced by another replicate.
-            accuracy_results.csv lists the replicate used and those not used.
+Accuracy  : each accuracy sample's CorgiSNPs result is compared to MycoSNP ("truth"). A run holds
+            every sequencing attempt, so QC is assessed first and failed attempts are set aside;
+            of the replicates passing QC exactly one is used, the first by natural sort of the
+            CorgiSNPs sample names (e.g. S-rep2 before S-rep10). A sample with no passing replicate
+            is excluded from accuracy. accuracy_results.csv lists the replicate used, those not used
+            and those failing QC.
 Precision : each precision sample's CorgiSNPs replicates within the run are compared pairwise.
 
 Comparisons

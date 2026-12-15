@@ -104,16 +104,18 @@ not downloaded again.
 2. **Link samples.** Match CorgiSNPs and MycoSNP sample names to the key samples.
 3. **Apply QC.** CorgiSNPs results whose `qc_status` is not `PASS` are excluded and listed in
    `qc_failures.csv`. Use `--include-qc-fail` to keep them.
-4. **Choose one replicate per accuracy sample.** When the run has several replicates of an accuracy
-   sample, exactly one is compared to MycoSNP. It is the first CorgiSNPs sample name in natural
-   sort order, so numbers sort as numbers (`-rep2` before `-rep10`).
-   - The choice depends only on the names, not on file order, QC or results. Every run that names
-     its replicates the same way uses the same replicate, and a run can't score better by
-     having its best replicate picked.
-   - If the chosen replicate fails QC, the sample is excluded from accuracy and not replaced by
-     another replicate.
-   - `accuracy_results.csv` records the replicate used and those not used. All replicates are
-     still used for precision.
+4. **Choose one replicate per accuracy sample.** A run contains every sequencing attempt, so a
+   sample can appear several times, including failed attempts that were sequenced again. Exactly
+   one replicate per accuracy sample is compared to MycoSNP, chosen after QC:
+   - Replicates failing QC are failed attempts and are set aside.
+   - Of the replicates that pass, the first CorgiSNPs sample name in natural sort order is used,
+     so numbers sort as numbers (`-rep2` before `-rep10`). The choice depends only on the names,
+     not on file order or results.
+   - A sample with no passing replicate has no successful attempt. It is excluded from accuracy
+     and listed in `missing_samples.csv`. A successful validation needs a QC-passing replicate of
+     every sample.
+   - `accuracy_results.csv` records the replicate used, those not used and those failing QC. All
+     QC-passing replicates are still used for precision.
 5. **Compare clade and FKS1.** The CorgiSNPs `subtype` is compared to the MycoSNP
    `Subtype_Closest_Match`, both normalised to `Clade <roman numeral>`. The CorgiSNPs FKS1 hotspot
    (HS1–HS3) mutations are compared to MycoSNP's as sets. Synonymous MycoSNP changes are dropped,

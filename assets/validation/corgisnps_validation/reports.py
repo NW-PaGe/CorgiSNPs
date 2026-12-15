@@ -66,15 +66,18 @@ def natural_key(name: str) -> Tuple:
     return parts + ((2, 0, name),)
 
 
-def select_accuracy_replicate(records: List[CorgiRecord]) -> CorgiRecord:
-    """The one CorgiSNPs result used for a sample's accuracy comparison: the first by natural sort
-    of the CorgiSNPs sample names.
+def select_accuracy_replicate(records: List[CorgiRecord], pass_values: Set[str], include_qc_fail: bool
+                              ) -> CorgiRecord:
+    """The one CorgiSNPs result used for a sample's accuracy comparison.
 
-    The choice depends only on the replicate names, never on file order, QC outcome or results, so
-    every run that names its replicates the same way uses the same replicate, and a run cannot score
-    better by having its best replicate chosen. If the chosen replicate fails QC the sample is
-    excluded from accuracy (corgisnps_qc_fail); another replicate is not substituted."""
-    return min(records, key=lambda r: natural_key(r.name))
+    A run includes every sequencing attempt, so QC is assessed first: replicates failing QC are
+    failed attempts and are set aside, and the first remaining replicate by natural sort of the
+    CorgiSNPs sample names is used. The choice among passing replicates depends only on their names,
+    never on file order or results. If no replicate passes QC the sample has no successful attempt;
+    the first replicate is returned so the row records it, and the sample is excluded from accuracy
+    as corgisnps_qc_fail."""
+    passing = records if include_qc_fail else [r for r in records if r.qc_passed(pass_values)]
+    return min(passing or records, key=lambda r: natural_key(r.name))
 
 
 # ---------------------------------------------------------------------------
@@ -98,9 +101,12 @@ def build_accuracy_rows(key, corgi, myco_clades, myco_fks1, fks1_available, pass
             rows.append(OrderedDict([("sample", sample), ("analyses", label), ("corgisnps_sample", ""),
                                      ("evaluated", "FALSE"), ("exclusion_reason", "missing_corgisnps")]))
             continue
-        rec = select_accuracy_replicate(records)
+        rec = select_accuracy_replicate(records, pass_values, include_qc_fail)
         not_used = sorted((r.name for r in records if r is not rec), key=natural_key)
-        if not_used:
+        failed_qc = [r for r in records if not r.qc_passed(pass_values)]
+        if not include_qc_fail and len(failed_qc) == len(records):
+            LOG.warning("Accuracy sample %s: none of its %d CorgiSNPs result(s) pass QC", sample, len(records))
+        elif not_used:
             LOG.info("Accuracy sample %s: using replicate %s (not used: %s)", sample, rec.name, ", ".join(not_used))
 
         reason = ""
@@ -114,6 +120,7 @@ def build_accuracy_rows(key, corgi, myco_clades, myco_fks1, fks1_available, pass
         row["corgisnps_sample"] = rec.name
         row["corgisnps_replicates"] = len(records)
         row["corgisnps_replicates_not_used"] = ";".join(not_used)
+        row["corgisnps_replicates_failed_qc"] = ";".join(sorted((r.name for r in failed_qc), key=natural_key))
         row["corgisnps_summary"] = rec.source
         row["corgisnps_qc_status"] = rec.qc_status
         row["corgisnps_qc_reason"] = rec.qc_reason
@@ -257,8 +264,8 @@ def build_missing_report(key: Key, corgi: Dict[str, List[CorgiRecord]], acc_rows
             if not include_qc_fail and component == "accuracy" and "corgisnps_qc_fail" in reasons:
                 row = sample_rows[0]
                 add(sample, component, analyses, "QC-passing CorgiSNPs result",
-                    "selected replicate {} has qc_status {} (see qc_failures.csv)".format(
-                        row["corgisnps_sample"], row["corgisnps_qc_status"]))
+                    "none of {} CorgiSNPs result(s) pass QC (see qc_failures.csv)".format(
+                        row["corgisnps_replicates"]))
                 continue
             if not include_qc_fail and component == "precision":
                 passing = [r for r in records if r.qc_passed(pass_values)]
