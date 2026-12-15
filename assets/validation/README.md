@@ -18,7 +18,7 @@ dataset and compare their `validation_summary.csv` files.
 ```
 
 `run_validation.sh` needs only Docker: it runs the validation in the image
-`public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1`, which has Python, scipy and the AWS CLI. To use
+`public.ecr.aws/o8h2f0o1/corgisnps-validation:1.0`, which has Python, scipy and the AWS CLI. To use
 your own build, run `docker build -t corgisnps-validation .` in this directory, then
 `export IMAGE=corgisnps-validation`.
 

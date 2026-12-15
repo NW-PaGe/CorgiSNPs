@@ -7,13 +7,13 @@
 #   OUTDIR  local directory for the validation results
 #
 # Optional environment:
-#   IMAGE     image to run (default: public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1)
+#   IMAGE     image to run (default: public.ecr.aws/o8h2f0o1/corgisnps-validation:1.0)
 #   WORK_DIR  local directory where S3 inputs are downloaded and kept for reuse (default: validation_work)
 #   AWS_*     every AWS_* variable that is set (keys, session token, profile, region) is passed to the
 #             container, and ~/.aws is mounted read-only, so S3 access works as it does on the host.
 set -euo pipefail
 
-IMAGE=${IMAGE:-public.ecr.aws/o8h2f0o1/corgisnps-validation:1.1}
+IMAGE=${IMAGE:-public.ecr.aws/o8h2f0o1/corgisnps-validation:1.0}
 
 if [ $# -lt 3 ]; then
   sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
