@@ -28,6 +28,7 @@ import fnmatch
 import glob
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
@@ -53,6 +54,11 @@ def slug(path: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", re.sub(r"^s3://", "", path.rstrip("/"))).strip("_")
 
 
+def mirror_path(work_dir: str, kind: str, location: str) -> str:
+    """Where an S3 location is downloaded: <work_dir>/<kind>/<bucket_prefix>."""
+    return os.path.join(work_dir, kind, slug(location))
+
+
 class Source:
     """A directory tree that is either local or an S3 prefix mirrored to `mirror`."""
 
@@ -72,7 +78,7 @@ class Source:
         cmd = ["aws", "s3", "sync", self.root + "/", self.local + "/", "--no-progress", "--exclude", "*"]
         for pattern in patterns:
             cmd += ["--include", pattern]
-        LOG.info("Syncing %s -> %s (%s)", self.root, self.local, ", ".join(patterns))
+        LOG.info("Running: %s", " ".join(shlex.quote(c) for c in cmd))
         subprocess.run(cmd, check=True)
 
     def find(self, pattern: str) -> List[str]:
@@ -120,13 +126,11 @@ def read_reference_names(path: str) -> List[Tuple[str, str]]:
     return [(r["clade"], os.path.basename(r["reference"])) for r in rows if r["clade"]]
 
 
-def resolve_truth(root: str, mirror: str, default_references: str,
-                  references: Optional[str] = None) -> TruthInputs:
+def resolve_truth(root: str, mirror: str, default_references: str) -> TruthInputs:
     source = Source(root, mirror)
     source.fetch([TRUTH_KEY, TRUTH_REFERENCES])
-    if references is None:
-        in_truth = os.path.join(source.local, TRUTH_REFERENCES)
-        references = in_truth if os.path.isfile(in_truth) else default_references
+    in_truth = os.path.join(source.local, TRUTH_REFERENCES)
+    references = in_truth if os.path.isfile(in_truth) else default_references
     clade_refs = read_reference_names(references)
     LOG.info("Clade references from %s: %s", references, ", ".join("{}={}".format(c, r) for c, r in clade_refs))
 

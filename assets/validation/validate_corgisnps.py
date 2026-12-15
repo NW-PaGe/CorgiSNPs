@@ -25,9 +25,8 @@ SNPs   : genome-wide per-position comparison following
          helpers (call normalisation, FILTER parsing, difference classification) are loaded
          from that script so both tools apply identical rules.
 
-         SNP comparisons are clade specific. MycoSNP inputs are given per clade
-         (--myco-variants CLADE VCF REFERENCE, or a clade,vcf,reference manifest). Each clade's
-         VCF is converted against its own reference with vcfSnpsToFasta_genomewide_fullcsv.py,
+         SNP comparisons are clade specific: the truth dataset has a MycoSNP VCF and reference
+         per clade (clade-specific/<clade>/). Each clade's VCF is converted against its own reference with vcfSnpsToFasta_genomewide_fullcsv.py,
          exactly as run_mycosnp_vs_corgisnps.py does (max_amb_samples = floor(10% of that VCF's
          samples), min 1). Each CorgiSNPs full.csv (one per clade per run) is assigned to the clade
          whose reference contains its contigs. Samples are only compared between files on the same
@@ -36,7 +35,7 @@ SNPs   : genome-wide per-position comparison following
 
 gVCF masking
 ------------
-With --myco-gvcf-dir, each accuracy sample's MycoSNP HaplotypeCaller gVCF (which covers every
+When the truth dataset has them, each accuracy sample's MycoSNP HaplotypeCaller gVCF (which covers every
 position) decides whether MycoSNP actually made a call. MycoSNP's combined VCF only lists sites
 that are variant in some sample, so the converter fills every other position with the reference
 base regardless of coverage. Positions where the sample's gVCF has depth < --min-depth, no
@@ -46,8 +45,8 @@ as N for MycoSNP and skipped, exactly like other N calls. Counts are reported pe
 
 Disagreement evidence
 ---------------------
-With --myco-gvcf-dir (MycoSNP HaplotypeCaller <sample>.g.vcf.gz files) and/or --corgi-vcf
-(CorgiSNPs per-sample VCFs, e.g. freebayes), every accuracy SNP difference is looked up in each
+Using the truth dataset's MycoSNP HaplotypeCaller gVCFs and the run's CorgiSNPs per-sample
+VCFs (*tagged*.vcf.gz), every accuracy SNP difference is looked up in each
 sample's VCF and written to snp_disagreement_evidence.csv with the read evidence from each
 pipeline side by side (genotype, depth, allele depths, GQ, likelihoods, mapping quality, strand
 counts, overlapping records) and an assessment of which call that evidence supports.
@@ -56,17 +55,18 @@ snp_disagreement_summary.csv counts the assessments per sample.
 Reusing work across runs
 ------------------------
 Files derived only from MycoSNP inputs (the converted MycoSNP wide CSVs and the gVCF masks) are
-kept in --cache-dir and reused by later runs with the same MycoSNP inputs and settings, so
-validating the next CorgiSNPs run against the same truth dataset skips that work. Entries are keyed on the inputs' paths, sizes and modification
-times plus every setting that affects them, so a changed input or setting is never served stale.
+kept in the truth directory and reused by later runs with the same settings, so validating the
+next CorgiSNPs run against the same truth dataset skips that work. Entries are keyed on the
+inputs' paths, sizes and modification times plus every setting that affects them, so a changed
+input or setting is never served stale.
 
 Input locations
 ---------------
---truth DIR|s3://... and --corgi DIR|s3://... point at a MycoSNP truth dataset and one CorgiSNPs run's
-output directory; the individual input files are found inside them (layouts: corgisnps_validation/sources.py).
-For S3, only the needed files are downloaded, into --truth-local / --corgi-local, and only when not
-already up to date. Each clade's MycoSNP conversion is built once into its truth directory. Explicit
-input options (--key, --myco-*, --corgi-*) still work and take precedence.
+--truth and --corgi are the only inputs: the MycoSNP truth dataset and one CorgiSNPs run's output
+directory, each a local directory or s3://. Every input file is found inside them (layouts:
+corgisnps_validation/sources.py). An s3:// location is detected automatically: only the files the
+validation reads are downloaded, into --work-dir, and only when not already up to date. A local
+directory is read in place.
 
 Each metric is reported as agreements / comparisons. A sample (accuracy) or replicate pair
 (precision) agrees on SNPs when it has fewer than --snp-diff-threshold (default 10) total
@@ -105,54 +105,19 @@ from corgisnps_validation.snps import (COMPARER_NAME, CONVERTER_NAME, load_clade
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SNPDISTS_DIR = os.path.join(SCRIPT_DIR, "mycosnp_corgisnps_snpdists")
 DEFAULT_REFERENCES = os.path.join(SCRIPT_DIR, "myco_variants.csv")
+CORGI_VCF = "*tagged*.vcf.gz"  # CorgiSNPs per-sample VCFs used as read evidence
+MYCO_GVCF_PATTERNS = ["*.g.vcf.gz"]
 
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    g = p.add_argument_group("input locations (local directory or s3://)")
-    g.add_argument("--truth", help="MycoSNP truth dataset (clade-specific/, fks1/, pre-mycosnp/, validation_key.csv)")
-    g.add_argument("--truth-local", default="truth_dataset",
-                   help="Local copy of an S3 --truth; built MycoSNP files are kept here (default: %(default)s)")
-    g.add_argument("--truth-references",
-                   help="clade,vcf,reference CSV naming each clade's reference file (default: the truth "
-                        "dataset's myco_variants.csv, else {})".format(DEFAULT_REFERENCES))
-    g.add_argument("--corgi", help="CorgiSNPs output directory of the run to validate")
-    g.add_argument("--corgi-local", default="corgisnps_run",
-                   help="Local copy of an S3 --corgi directory (default: %(default)s)")
-    g.add_argument("--corgi-vcf-include", nargs="+", default=["*tagged*.vcf.gz"],
-                   help="Which CorgiSNPs VCFs to use as evidence with --corgi (default: %(default)s)")
+    g = p.add_argument_group("inputs (each a local directory or s3://; S3 inputs are downloaded as needed)")
+    g.add_argument("--truth", required=True, help="MycoSNP truth dataset (layout: corgisnps_validation/sources.py)")
+    g.add_argument("--corgi", required=True, help="CorgiSNPs output directory of the run to validate")
+    g.add_argument("--work-dir", default="validation_work",
+                   help="Where S3 inputs are downloaded and kept for reuse by later runs (default: %(default)s)")
 
-    g = p.add_argument_group("key")
-    g.add_argument("--key",
-                   help="CSV/TSV with columns: sample, component (accuracy|precision|both), and optional "
-                        "analyses (clade;fks1;snps or all; blank = all). Default with --truth: its validation_key.csv")
-
-    g = p.add_argument_group("CorgiSNPs (under validation)")
-    g.add_argument("--corgi-summary", nargs="+", default=[], help="CorgiSNPs-summary.csv file(s) of the run")
-    g.add_argument("--corgi-full", nargs="*", default=[], help="CorgiSNPs full.csv file(s) (any run / clade)")
-    g.add_argument("--corgi-vcf", nargs="*", default=[],
-                   help="Optional CorgiSNPs per-sample VCF(s) (e.g. freebayes) or directories containing them, "
-                        "for CorgiSNPs-side read evidence. Matched to CorgiSNPs sample names by #CHROM "
-                        "sample name or file name")
-    g.add_argument("--corgi-vcf-pattern", nargs="+", default=["*.vcf.gz", "*.vcf"],
-                   help="File-name patterns used when --corgi-vcf names a directory (default: %(default)s)")
-
-    g = p.add_argument_group("MycoSNP (truth)")
-    g.add_argument("--myco-summary", help="pre-mycosnp-summary.csv (required for accuracy)")
-    g.add_argument("--myco-fks1", help="combined_*_fks1.csv (omit to skip FKS1 accuracy)")
-    g.add_argument("--myco-variants", action="append", nargs=3, metavar=("CLADE", "VCF", "REFERENCE"),
-                   help="Clade-specific MycoSNP finalfiltered.vcf(.gz) and the reference FASTA(.gz) it was "
-                        "called against. Repeat once per clade, e.g. --myco-variants 'Clade II' c2.vcf.gz B11220.fna.gz")
-    g.add_argument("--myco-variants-manifest",
-                   help="CSV/TSV with columns clade,vcf,reference (paths relative to the manifest); "
-                        "alternative/addition to --myco-variants")
-    g.add_argument("--myco-gvcf-dir", nargs="+", default=[],
-                   help="Director(ies) searched recursively (or files) for MycoSNP HaplotypeCaller gVCFs, "
-                        "normally <sample>.g.vcf.gz. Enables gVCF masking and the SNP disagreement evidence report")
-    g.add_argument("--myco-gvcf-pattern", nargs="+", default=["*.g.vcf.gz", "*.g.vcf", "*.gvcf.gz"],
-                   help="File-name patterns for --myco-gvcf-dir (default: %(default)s)")
-
-    g = p.add_argument_group("gVCF masking of MycoSNP calls (on whenever --myco-gvcf-dir is given)")
+    g = p.add_argument_group("gVCF masking of MycoSNP calls (when the truth dataset has gVCFs)")
     g.add_argument("--no-gvcf-mask", action="store_true",
                    help="Do not use the gVCFs to turn uncallable MycoSNP positions into N (evidence report only)")
     g.add_argument("--gvcf-min-gq", type=int, default=1,
@@ -166,10 +131,6 @@ def parse_args(argv=None) -> argparse.Namespace:
 
     g = p.add_argument_group("options")
     g.add_argument("--outdir", default="corgisnps_validation", help="Output directory")
-    g.add_argument("--cache-dir",
-                   help="Directory for files reused across runs with the same MycoSNP inputs (converted MycoSNP "
-                        "CSVs, gVCF masks). Share it between runs to skip that work (default: "
-                        "<truth>/validation_cache with --truth, else <outdir>/cache)")
     g.add_argument("--snpdists-dir", default=DEFAULT_SNPDISTS_DIR,
                    help="Directory with {} and {} (default: %(default)s)".format(CONVERTER_NAME, COMPARER_NAME))
     g.add_argument("--min-depth", type=int, default=10,
@@ -186,33 +147,27 @@ def parse_args(argv=None) -> argparse.Namespace:
     g.add_argument("--snp-details", action="store_true", help="Write one row per SNP difference")
     g.add_argument("--progress-every", type=int, default=2000000, help="Log SNP progress every N rows (0 = off)")
     g.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
-    g.add_argument("--reuse-converted", action="store_true", help=argparse.SUPPRESS)  # superseded by the cache
     args = p.parse_args(argv)
-    args.discovered_clades = []
     resolve_locations(args)
-    if not args.key:
-        p.error("--key is required (or give --truth)")
-    if not args.corgi_summary:
-        p.error("--corgi-summary is required (or give --corgi)")
     return args
 
 
 def resolve_locations(args: argparse.Namespace) -> None:
-    """Fill input options from --truth / --corgi (downloading from S3 as needed); explicit options win."""
-    if args.truth:
-        truth = sources.resolve_truth(args.truth, args.truth_local, DEFAULT_REFERENCES, args.truth_references)
-        args.key = args.key or truth.key
-        args.myco_summary = args.myco_summary or truth.myco_summary
-        args.myco_fks1 = args.myco_fks1 or truth.myco_fks1
-        if not (args.myco_variants or args.myco_variants_manifest):
-            args.discovered_clades = truth.clades
-        args.myco_gvcf_dir = args.myco_gvcf_dir or truth.gvcf_dirs
-        args.cache_dir = args.cache_dir or truth.cache_dir
-    if args.corgi:
-        corgi = sources.resolve_corgi(args.corgi, args.corgi_local, args.corgi_vcf_include)
-        args.corgi_summary += corgi.summaries
-        args.corgi_full += corgi.full_csvs
-        args.corgi_vcf += corgi.vcfs
+    """Find every input inside --truth and --corgi, downloading S3 inputs into --work-dir as needed."""
+    truth = sources.resolve_truth(args.truth, sources.mirror_path(args.work_dir, "truth", args.truth),
+                                  DEFAULT_REFERENCES)
+    args.key = truth.key
+    args.myco_summary = truth.myco_summary
+    args.myco_fks1 = truth.myco_fks1
+    args.clades = truth.clades
+    args.myco_gvcf_dir = truth.gvcf_dirs
+    args.cache_dir = truth.cache_dir
+
+    corgi = sources.resolve_corgi(args.corgi, sources.mirror_path(args.work_dir, "runs", args.corgi),
+                                  [CORGI_VCF])
+    args.corgi_summary = corgi.summaries
+    args.corgi_full = corgi.full_csvs
+    args.corgi_vcf = corgi.vcfs
 
 
 def run_snps(args, wants, acc_rows, prec_rows, myco_clades, linker):
@@ -220,12 +175,10 @@ def run_snps(args, wants, acc_rows, prec_rows, myco_clades, linker):
 
     Returns (evidence rows, evidence summary rows) when the disagreement evidence report applies."""
     accuracy_snps = wants("accuracy", "snps")
-    clade_sets = load_clade_sets(args.myco_variants, args.myco_variants_manifest, args.discovered_clades)
-    if accuracy_snps and not clade_sets:
-        LOG.warning("No --myco-variants/--myco-variants-manifest given; accuracy SNP comparisons not run")
-    cache = Cache(args.cache_dir or os.path.join(args.outdir, "cache"))
+    clade_sets = load_clade_sets(args.clades)
+    cache = Cache(args.cache_dir)
 
-    gvcfs = evidence.index_vcfs(args.myco_gvcf_dir if accuracy_snps else [], args.myco_gvcf_pattern,
+    gvcfs = evidence.index_vcfs(args.myco_gvcf_dir if accuracy_snps else [], MYCO_GVCF_PATTERNS,
                                 "MycoSNP HaplotypeCaller gVCF", linker)
     masker = None
     if gvcfs is not None and not args.no_gvcf_mask:
@@ -237,13 +190,13 @@ def run_snps(args, wants, acc_rows, prec_rows, myco_clades, linker):
         acc_rows, prec_rows, args.corgi_full, clade_sets, myco_clades, linker, args.snpdists_dir, cache,
         args.min_depth, args.progress_every,
         os.path.join(args.outdir, "snp_differences.csv") if args.snp_details else None,
-        want_evidence, masker, build_all=bool(args.discovered_clades))
+        want_evidence, masker, build_all=True)
     reports.attach_snp_results(acc_rows, results.accuracy, ("mycosnp", "corgisnps"), args.snp_diff_threshold)
     reports.attach_snp_results(prec_rows, results.precision, ("a", "b"), args.snp_diff_threshold)
 
     if not want_evidence:
         return None
-    corgi_vcfs = evidence.index_vcfs(args.corgi_vcf, args.corgi_vcf_pattern, "CorgiSNPs VCF")
+    corgi_vcfs = evidence.index_vcfs(args.corgi_vcf, [CORGI_VCF], "CorgiSNPs VCF")
     return evidence.build_disagreement_evidence(acc_rows, results.accuracy, gvcfs, corgi_vcfs, args.evidence_min_gq)
 
 
@@ -258,14 +211,10 @@ def main(argv=None) -> int:
     key = read_key(args.key)
     linker = SampleLinker(key.keys(), args.sample_regex)
     wants = lambda component, analysis: key_wants(key, component, analysis)  # noqa: E731
-    if any("accuracy" in c for c in key.values()) and not args.myco_summary:
-        LOG.warning("No --myco-summary given; accuracy samples will be reported as missing MycoSNP results")
     pass_values = {v.strip().upper() for v in args.qc_pass_values}
     corgi, all_corgi_records = load_corgi_summaries(args.corgi_summary, linker)
-    myco_clades = load_myco_summary(args.myco_summary, linker) if args.myco_summary else {}
-    myco_fks1 = load_myco_fks1(args.myco_fks1, linker, args.keep_synonymous) if args.myco_fks1 else {}
-    if wants("accuracy", "fks1") and not args.myco_fks1:
-        LOG.warning("No --myco-fks1 given; FKS1 accuracy will be NA")
+    myco_clades = load_myco_summary(args.myco_summary, linker)
+    myco_fks1 = load_myco_fks1(args.myco_fks1, linker, args.keep_synonymous)
 
     # ---- Comparisons -----------------------------------------------------
     acc_rows = reports.build_accuracy_rows(key, corgi, myco_clades, myco_fks1, bool(args.myco_fks1),
@@ -275,7 +224,7 @@ def main(argv=None) -> int:
     snps_requested = not args.skip_snps and (wants("accuracy", "snps") or wants("precision", "snps"))
     snps_run = snps_requested and bool(args.corgi_full)
     if snps_requested and not args.corgi_full:
-        LOG.warning("No --corgi-full given; skipping SNP comparisons")
+        LOG.warning("No CorgiSNPs full.csv files in the run; skipping SNP comparisons")
     evidence_report = run_snps(args, wants, acc_rows, prec_rows, myco_clades, linker) if snps_run else None
 
     # ---- Outputs ---------------------------------------------------------

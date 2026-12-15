@@ -248,13 +248,13 @@ def build_missing_report(key: Key, corgi: Dict[str, List[CorgiRecord]], acc_rows
                 if "missing_mycosnp" in reasons:
                     add(sample, component, analyses, "MycoSNP results",
                         "not in the MycoSNP summary or FKS1 file" if has_myco_summary
-                        else "--myco-summary not provided")
+                        else "MycoSNP summary not found")
                     continue
                 if "clade" in analyses and sample not in myco_clades:
                     add(sample, component, {"clade"}, "MycoSNP summary",
-                        "not in the MycoSNP summary" if has_myco_summary else "--myco-summary not provided")
+                        "not in the MycoSNP summary" if has_myco_summary else "MycoSNP summary not found")
                 if "fks1" in analyses and not has_myco_fks1:
-                    add(sample, component, {"fks1"}, "MycoSNP FKS1 file", "--myco-fks1 not provided")
+                    add(sample, component, {"fks1"}, "MycoSNP FKS1 file", "MycoSNP FKS1 file not found")
             else:
                 if "fewer_than_2_replicates" in reasons:
                     detail = next(r.get("exclusion_detail", "") for r in sample_rows)
@@ -281,7 +281,7 @@ def build_missing_report(key: Key, corgi: Dict[str, List[CorgiRecord]], acc_rows
                     if status in SNP_MISSING_SOURCES:
                         add(sample, component, {"snps"}, SNP_MISSING_SOURCES[status], row.get("snp_detail", ""))
                     elif not snps_run and row.get("evaluated") == "TRUE":
-                        add(sample, component, {"snps"}, "CorgiSNPs full.csv", "--corgi-full not provided")
+                        add(sample, component, {"snps"}, "CorgiSNPs full.csv", "no CorgiSNPs full.csv in the run")
 
     # gVCF masking / evidence inputs (only set when those features ran)
     for row in acc_rows:

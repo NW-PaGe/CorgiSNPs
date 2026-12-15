@@ -26,14 +26,12 @@ shift 3
 WORK_DIR=${WORK_DIR:-validation_work}
 mkdir -p "$OUTDIR" "$WORK_DIR"
 
-# Local folder name for an S3 location, e.g. s3://bucket/runs/run1 -> bucket_runs_run1
-slug() { echo "${1#s3://}" | sed -e 's#/*$##' -e 's#[^A-Za-z0-9._-]\{1,\}#_#g'; }
-
 args=(--rm -u "$(id -u):$(id -g)" -e HOME=/tmp
       -v "$(realpath "$OUTDIR"):/outdir" -v "$(realpath "$WORK_DIR"):/work")
 
-# Local inputs are mounted; S3 inputs are downloaded into WORK_DIR. The truth directory is writable
-# because each clade's converted MycoSNP calls are built into it once and reused by later runs.
+# Local directories are mounted into the container; s3:// locations are passed as they are and
+# downloaded inside it. The truth directory is writable because converted MycoSNP calls are
+# built into it once and reused.
 if [[ $TRUTH != s3://* ]]; then
   args+=(-v "$(realpath "$TRUTH"):/truth")
   TRUTH=/truth
@@ -43,7 +41,7 @@ if [[ $RUN != s3://* ]]; then
   RUN=/run
 fi
 
-# AWS credentials: `-e NAME` copies the value from this shell without putting it on the command line
+# AWS credentials: `-e NAME` copies the value from this shell, so it is not on the command line
 for var in $(compgen -e | grep '^AWS_' || true); do
   args+=(-e "$var")
 done
@@ -51,11 +49,7 @@ if [ -d "$HOME/.aws" ]; then
   args+=(-v "$HOME/.aws:/tmp/.aws:ro")
 fi
 
-exec docker run "${args[@]}" "$IMAGE" \
-  --truth "$TRUTH" \
-  --truth-local "/work/truth/$(slug "$TRUTH")" \
-  --corgi "$RUN" \
-  --corgi-local "/work/runs/$(slug "$RUN")" \
-  --outdir /outdir \
-  --snp-details \
-  "$@"
+cmd=(docker run "${args[@]}" "$IMAGE"
+     --truth "$TRUTH" --corgi "$RUN" --work-dir /work --outdir /outdir --snp-details "$@")
+printf "+%s\n" "$(printf " %q" "${cmd[@]}")" >&2
+exec "${cmd[@]}"

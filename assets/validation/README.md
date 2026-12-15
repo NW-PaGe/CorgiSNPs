@@ -25,8 +25,9 @@ your own build, run `docker build -t corgisnps-validation .` in this directory, 
 Options after the three paths are passed to `validate_corgisnps.py` (e.g. `--min-depth 15`). For
 the full list run `docker run --rm $IMAGE --help`.
 
-To run `validate_corgisnps.py` without Docker you need Python 3.9–3.12 with `scipy<1.12` (scipy
-1.12 removed `scipy.stats.binom_test`, used by `vcfTools.py`), plus the AWS CLI for S3 inputs.
+TRUTH and RUN are the only inputs. Each can be a local directory or an `s3://` location; this is
+detected from the path. S3 locations are downloaded as needed, and local directories are read
+in place. Every file the validation uses is found inside them, so nothing else needs to be given.
 
 ## Setting up
 
@@ -92,8 +93,8 @@ sample, e.g. `AR1102-rep1` and `AR1102-rep2`.
 `run_validation.sh` passes every `AWS_*` variable that is set (access keys, session token,
 profile, region) into the container and mounts `~/.aws` read-only. Credentials that work for
 `aws s3 ls` on the host therefore work in the container. Only the files the validation reads are
-downloaded, into `WORK_DIR` (default `validation_work` in the current directory). Files that are already up to date are
-not downloaded again.
+downloaded, into `WORK_DIR` (default `validation_work` in the current directory). Files that are
+already up to date are not downloaded again.
 
 ## How the process works
 
@@ -142,6 +143,20 @@ The first validation against a truth dataset builds each clade's converted MycoS
 under `WORK_DIR` for an S3 truth dataset. Later runs reuse them, so keep the same `WORK_DIR` between
 runs. A file is rebuilt only when its inputs or settings change. A local truth directory is
 mounted writable in the container for this reason.
+
+## Troubleshooting
+
+Every external command is printed before it runs, so a failing step can be rerun on its own:
+
+| Printed as | Command |
+|---|---|
+| `+ docker run ...` (first line) | the container run, from `run_validation.sh` |
+| `Running: aws s3 sync ...` | each S3 download |
+| `Running: ... vcfSnpsToFasta_genomewide_fullcsv.py ...` | each clade's MycoSNP VCF conversion |
+
+To look around inside the image, rerun the printed `docker run` with `--entrypoint bash -it` added
+before the image name, and drop the arguments after it. Add `--log-level DEBUG` after the three
+paths for more detail.
 
 ## Outputs (OUTDIR)
 

@@ -20,7 +20,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .cache import Cache, cache_key, file_stamp
 from .common import (LOG, is_gzip, load_module, open_text, peek_header_and_first_chrom, read_fasta_contigs,
-                     read_table, require_columns, vcf_sample_names)
+                     vcf_sample_names)
 from .samples import SampleLinker, assigned, normalize_clade
 
 CONVERTER_NAME = "vcfSnpsToFasta_genomewide_fullcsv.py"
@@ -85,19 +85,8 @@ class CladeSet:
         return re.sub(r"[^A-Za-z0-9]+", "_", self.clade).strip("_")
 
 
-def load_clade_sets(cli_sets: Optional[List[List[str]]], manifest: Optional[str],
-                    discovered: Optional[List[Tuple[str, str, str, Optional[str]]]] = None) -> List[CladeSet]:
-    """Clade-specific MycoSNP inputs from --myco-variants, a manifest (clade,vcf,reference) and/or the
-    truth-dataset layout (`discovered`: clade, vcf, reference, build path)."""
-    specs = [tuple(s) + (None,) for s in (cli_sets or [])]
-    if manifest:
-        rows = read_table(manifest)
-        require_columns(rows, ("clade", "vcf", "reference"), manifest)
-        base = os.path.dirname(os.path.abspath(manifest))
-        for row in rows:
-            if row["clade"]:
-                specs.append((row["clade"], os.path.join(base, row["vcf"]), os.path.join(base, row["reference"]), None))
-    specs.extend(discovered or [])
+def load_clade_sets(specs: List[Tuple[str, str, str, Optional[str]]]) -> List[CladeSet]:
+    """Clade-specific MycoSNP inputs found in the truth dataset: (clade, vcf, reference, build path)."""
     sets = []  # type: List[CladeSet]
     for clade, vcf, reference, build_path in specs:
         for path in (vcf, reference):
@@ -184,7 +173,7 @@ def prepare_myco_csvs(clade_sets: List[CladeSet], converter: str, cache: Cache, 
         if clade_set.error:
             continue
         if not clade_set.corgi_full and not build_all:
-            clade_set.error = ("not converted: no --corgi-full file is on the {} reference "
+            clade_set.error = ("not converted: no CorgiSNPs full.csv is on the {} reference "
                                "(contig names did not match)".format(clade_set.clade))
             LOG.warning("No CorgiSNPs full.csv is on the %s reference; %s not converted",
                         clade_set.clade, clade_set.vcf)
@@ -302,7 +291,7 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
         corgi_wide = corgi_index.get(row["corgisnps_sample"])
         if corgi_wide is None:
             row["snp_status"] = "missing_corgisnps_full_csv_column"
-            row["snp_detail"] = "{} not in any --corgi-full file".format(row["corgisnps_sample"])
+            row["snp_detail"] = "{} not in any CorgiSNPs full.csv".format(row["corgisnps_sample"])
             continue
         row["snp_reference"] = corgi_wide.reference_label
         hits = vcf_index.get(sample, [])
@@ -354,7 +343,7 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
         if wa is None or wb is None:
             row["snp_status"] = "missing_corgisnps_full_csv_column"
             absent = [n for n, w in ((row["replicate_a"], wa), (row["replicate_b"], wb)) if w is None]
-            row["snp_detail"] = "{} not in any --corgi-full file".format(", ".join(absent))
+            row["snp_detail"] = "{} not in any CorgiSNPs full.csv".format(", ".join(absent))
             continue
         same_reference = (wa.clade_set is wb.clade_set if (wa.clade_set or wb.clade_set)
                           else wa.first_chrom == wb.first_chrom)
