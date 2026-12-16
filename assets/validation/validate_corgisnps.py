@@ -92,7 +92,7 @@ import logging
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from corgisnps_validation import evidence, reports, sources  # noqa: E402
 from corgisnps_validation.cache import Cache  # noqa: E402
@@ -102,7 +102,7 @@ from corgisnps_validation.samples import (SampleLinker, key_wants, load_corgi_su
 from corgisnps_validation.snps import (COMPARER_NAME, CONVERTER_NAME, load_clade_sets,  # noqa: E402
                                        run_snp_comparisons)
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 DEFAULT_SNPDISTS_DIR = os.path.join(SCRIPT_DIR, "mycosnp_corgisnps_snpdists")
 DEFAULT_REFERENCES = os.path.join(SCRIPT_DIR, "myco_variants.csv")
 CORGI_VCF = "*tagged*.vcf.gz"  # CorgiSNPs per-sample VCFs used as read evidence
