@@ -238,7 +238,7 @@
                 },
                 "max_read_pos_bias": {
                     "type": "integer",
-                    "default": 30,
+                    "default": 40,
                     "description": "Max. read position bias score",
                     "help_text": "Run-level default. Can be overridden per species or subtype in the reference database manifest (see assets/reference_db/manifest.yml)."
                 }

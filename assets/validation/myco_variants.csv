@@ -1,0 +1,5 @@
+clade,vcf,reference
+Clade I,snp/clade_I/finalfiltered.vcf.gz,snp/clade_I/GCA_016772135.1_ASM1677213v1_genomic.fna
+Clade II,snp/clade_II/finalfiltered.vcf.gz,snp/clade_II/GCF_003013715.1_ASM301371v2_genomic.fna
+Clade III,snp/clade_III/finalfiltered.vcf.gz,snp/clade_III/GCF_002775015.1_Cand_auris_B11221_V1_genomic.fna
+Clade IV,snp/clade_IV/finalfiltered.vcf.gz,snp/clade_IV/GCA_003014415.1_Cand_auris_B11243_genomic.fna

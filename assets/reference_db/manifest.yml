@@ -115,7 +115,7 @@
   min_allele_fraction: 0.8
   min_fwd_strand_fraction: 0.3
   max_strand_bias: 15
-  max_read_pos_bias: 30
+  max_read_pos_bias: 40
   # Phylogenetics
   min_genome_fraction: 0.9
   min_core_fraction: 0.9
