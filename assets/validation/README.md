@@ -2,79 +2,66 @@
 
 Validates one CorgiSNPs run against MycoSNP, the reference ("truth") pipeline, and against itself:
 
-- **Accuracy**: for each accuracy sample, does CorgiSNPs report the same clade, FKS1 hotspot
-  mutations and genome-wide SNPs as MycoSNP?
-- **Precision**: for each precision sample sequenced more than once in the run, do its CorgiSNPs
-  replicates agree with each other?
+- **Accuracy**: does CorgiSNPs report the same clade, FKS1 hotspot mutations and genome-wide SNPs as
+  MycoSNP for each accuracy sample?
+- **Precision**: do CorgiSNPs replicates of the same sample agree with each other?
 
-Each run is validated on its own. To compare runs, validate each one against the same truth
-dataset and compare their `validation_summary.csv` files.
-
-## Quick start
-
-Needs Nextflow 25.10 or later and Docker (or Singularity, Apptainer, Podman or Conda).
+## Usage
 
 ```bash
-# From a clone of this repository. truth and corgi can each be a local directory or s3://
+# From a clone of this repository; needs Nextflow 25.10 or later
 nextflow -C assets/validation/nextflow.config run assets/validation \
     -profile docker \
-    --truth s3://bucket/truth_dataset \
-    --corgi s3://bucket/corgisnps/run1 \
-    --outdir results/run1 \
-    -resume
+    --truth <truth dataset> \
+    --corgi <CorgiSNPs output directory> \
+    --outdir <results>
 ```
 
-`-C` makes Nextflow read only the validation's settings. Without it, launching from the repository
-root also loads the CorgiSNPs pipeline's own `nextflow.config`, which does not work here.
+Use `-C` as shown. Without it, the CorgiSNPs pipeline's own `nextflow.config` can be loaded as well,
+which does not work here.
 
-`--truth` and `--corgi` are the only inputs. Every file the validation uses is found inside them,
-so nothing else needs to be given. The truth dataset and the run are never written to.
-
-### Options
-
-| Option | Default | Meaning |
+| Option | Default | Used for |
 |---|---|---|
-| `--qc_pass_values` | `PASS` | `qc_status` values that pass, comma-separated |
-| `--include_qc_fail` | `false` | keep CorgiSNPs samples failing QC |
-| `--sample_regex` | | regex with a `(?P<sample>...)` group to extract sample names |
-| `--keep_synonymous` | `false` | keep synonymous MycoSNP FKS1 changes |
-| `--skip_snps` | `false` | skip the genome-wide SNP comparisons |
-| `--min_depth` | `10` | minimum depth for MycoSNP calls |
-| `--snp_diff_threshold` | `10` | a sample or pair agrees with fewer differences than this |
-| `--gvcf_mask` | `true` | treat positions a MycoSNP gVCF could not call as N |
-| `--gvcf_min_gq` | `1` | gVCF records with GQ below this are masked |
-| `--gvcf_block_depth` | `min` | depth of gVCF reference blocks: `min` or `median` |
-| `--evidence_min_gq` | `20` | evidence report: genotypes with GQ below this are low confidence |
-| `--container` | see `nextflow.config` | container image |
+| `--qc_pass_values` | `PASS` | `qc_status` values that count as passing, comma-separated |
+| `--include_qc_fail` | `false` | compare CorgiSNPs samples even if they fail QC |
+| `--sample_regex` | | extracting sample names with a `(?P<sample>...)` group, instead of the [linking rule](#1-link-samples) |
+| `--keep_synonymous` | `false` | keeping synonymous MycoSNP FKS1 changes in the FKS1 comparison |
+| `--skip_snps` | `false` | comparing only clade and FKS1 |
+| `--min_depth` | `10` | minimum MycoSNP depth, both for SNP calls and in the gVCF mask |
+| `--gvcf_mask` | `true` | masking positions the MycoSNP gVCF shows were not callable |
+| `--gvcf_min_gq` | `1` | minimum genotype quality (GQ) in the gVCF mask; 1 masks only GQ 0 |
+| `--gvcf_block_depth` | `min` | depth used for gVCF reference blocks: `min` (`MIN_DP`) or `median` (`DP`) |
+| `--snp_diff_threshold` | `10` | a sample or pair agrees on SNPs with **fewer** differences than this |
+| `--evidence_min_gq` | `20` | GQ below which the evidence report calls a genotype low confidence |
 
-A misspelled or invalid option stops the run before any work is done.
+## Inputs
 
-## Setting up
-
-### 1. The truth dataset
-
-A directory (local or S3) holding the MycoSNP results for the validation samples and the key
-saying how each sample is used. Set it up once and reuse it for every run:
+### Truth dataset (`--truth`)
 
 ```
 truth_dataset/
-├── validation_key.csv                       which samples to validate, and how (below)
-├── myco_variants.csv                        optional: clade -> reference file name
-│                                            (default: myco_variants.csv in this directory)
-├── pre-mycosnp/<...>pre-mycosnp-summary.csv MycoSNP clade calls (Sample, Subtype_Closest_Match)
-├── fks1/<...>_fks1.csv                      MycoSNP FKS1 variants (sample_id, region, mutation)
-└── clade-specific/<clade dir>/              one per clade, e.g. clade_I/
-    ├── <reference>.fna[.gz]                 the reference named in myco_variants.csv
+├── validation_key.csv
+├── myco_variants.csv                        optional
+├── pre-mycosnp/<...>pre-mycosnp-summary.csv
+├── fks1/<...>_fks1.csv
+└── clade-specific/<clade dir>/              one per clade: a MycoSNP run against that clade's reference
+    ├── <reference>.fna[.gz]
     └── results/
         ├── combined/finalfiltered/finalfiltered.vcf.gz
         └── samples/<sample>/variant_calling/haplotypecaller/<sample>.g.vcf.gz
 ```
 
-The `clade-specific/` directories are a MycoSNP run per clade, with each clade's samples aligned
-to that clade's reference. The HaplotypeCaller gVCFs are optional. When they are present, the
-validation uses them to tell where MycoSNP had enough reads to make a call (see the process below).
+| File | What is read | What it is used for |
+|---|---|---|
+| `validation_key.csv` | `sample`, `component`, `analyses` | Which samples are validated, and in which comparisons. Samples not listed are ignored. |
+| `myco_variants.csv` | `clade`, `reference` (file name only) | Which reference FASTA belongs to each clade. The directory holding that FASTA is the clade's directory. Defaults to the copy next to this README. |
+| `*pre-mycosnp-summary.csv` | `Sample`, `Subtype_Closest_Match` | The true clade of each sample. |
+| `*_fks1.csv` | `sample_id`, `region`, `mutation` | The true FKS1 mutations. Only rows whose region is HS1, HS2 or HS3 are used. A sample in the MycoSNP summary but not in this file is taken to have no hotspot mutations. |
+| `<reference>.fna` | contig names and sequence | Contig names match each CorgiSNPs `full.csv` to a clade. The sequence gives the list of positions to compare and the reference base at each. |
+| `finalfiltered.vcf.gz` | `REF`, `ALT`, `FILTER`, and each sample's `GT` and `DP` | The true SNP calls. |
+| `<sample>.g.vcf.gz` | `GT`, `DP`, `MIN_DP`, `GQ`, `AD` | Where MycoSNP had enough reads to make a call ([masking](#5-mask-positions-mycosnp-could-not-call)). Also the MycoSNP side of the [evidence report](#7-gather-evidence). Optional: a sample without one is compared unmasked and listed in `missing_samples.csv`. |
 
-**`validation_key.csv`** lists every sample to validate:
+**`validation_key.csv`**
 
 ```csv
 sample,component,analyses
@@ -85,132 +72,204 @@ AR1103,precision,fks1
 
 | Column | Values |
 |---|---|
-| `sample` | the sample's base name as MycoSNP reports it |
+| `sample` | the sample's base name, as MycoSNP reports it |
 | `component` | `accuracy`, `precision` or `both` |
 | `analyses` | any of `clade`, `fks1`, `snps` separated by `;`, or `all` (blank means all) |
 
-Several rows for the same sample are combined, so a sample can be used for different analyses in
-each component.
+Rows for the same sample are combined, so its analyses can differ between accuracy and precision.
 
-### 2. The CorgiSNPs run
+### CorgiSNPs run (`--corgi`)
 
-The run's CorgiSNPs output directory, as written by the pipeline. The validation searches it for:
+The output directory of one run. These files are found anywhere inside it:
 
-- `*CorgiSNPs-summary.csv` (QC status, clade, FKS1 calls)
-- `*_full.csv.gz` (genome-wide calls, one file per clade reference)
-- `*tagged*.vcf.gz` (per-sample VCFs, used as read evidence for SNP differences)
-
-CorgiSNPs sample names are linked to key samples by prefix or suffix. A name matches when it
-equals a key sample, or starts or ends with it next to `-`, `_` or `.`. For example
-`AR1101-WA-SH1347-260918` links to `AR1101`. If your names don't follow this, pass
-`--sample_regex` with a `(?P<sample>...)` group.
-
-**Precision replicates** are samples that appear more than once in the run and link to the same key
-sample, e.g. `AR1102-rep1` and `AR1102-rep2`.
-
-### 3. AWS access (S3 inputs only)
-
-Nextflow reads S3 itself, with the credentials in the `AWS_*` environment variables or `~/.aws`.
-Only the files the validation reads are downloaded, into the Nextflow work directory.
-
-## How the process works
-
-| Process | Runs once per | Steps below |
+| File | What is read | What it is used for |
 |---|---|---|
-| `PLAN_COMPARISONS` | validation | 2–5, and which files are compared in 6 |
-| `CONVERT_MYCOSNP` | clade with accuracy samples to compare | 6, conversion |
-| `MASK_GVCF` | accuracy sample | 6, masking |
-| `COMPARE_SNPS` | clade, separately for accuracy and precision | 6, comparison |
-| `COLLECT_EVIDENCE` | clade with accuracy samples to compare | 7 |
-| `REPORT` | validation | 8 |
+| `*CorgiSNPs-summary.csv` | `sample`, `qc_status`, `qc_reason` | Which results exist for each sample, and which pass QC. |
+| | `subtype` | The CorgiSNPs clade. |
+| | `amr_variants_target` | The CorgiSNPs FKS1 mutations; only entries for FKS1 HS1, HS2 and HS3 are used. |
+| `*_full.csv[.gz]` | `CHROM`, `POS`, `FILTER`, the reference column and one column per sample | The CorgiSNPs base at every genome position, one file per clade reference. All SNP counts come from this file. |
+| `*tagged*.vcf.gz` | the record at each SNP difference | The CorgiSNPs side of the [evidence report](#7-gather-evidence) only. It does not affect any agreement figure. |
 
-1. **Locate inputs.** Find the files above in the truth dataset and the run.
-2. **Link samples.** Match CorgiSNPs and MycoSNP sample names to the key samples.
-3. **Apply QC.** CorgiSNPs results whose `qc_status` is not `PASS` are excluded and listed in
-   `qc_failures.csv`. Use `--include_qc_fail` to keep them.
-4. **Choose one replicate per accuracy sample.** A run contains every sequencing attempt, so a
-   sample can appear several times, including failed attempts that were sequenced again. Exactly
-   one replicate per accuracy sample is compared to MycoSNP, chosen after QC:
-   - Replicates failing QC are failed attempts and are set aside.
-   - Of the replicates that pass, the first CorgiSNPs sample name in natural sort order is used,
-     so numbers sort as numbers (`-rep2` before `-rep10`). The choice depends only on the names,
-     not on file order or results.
-   - A sample with no passing replicate has no successful attempt. It is excluded from accuracy
-     and listed in `missing_samples.csv`. A successful validation needs a QC-passing replicate of
-     every sample.
-   - `accuracy_results.csv` records the replicate used, those not used and those failing QC. All
-     QC-passing replicates are still used for precision.
-5. **Compare clade and FKS1.** The CorgiSNPs `subtype` is compared to the MycoSNP
-   `Subtype_Closest_Match`, both normalised to `Clade <roman numeral>`. The CorgiSNPs FKS1 hotspot
-   (HS1–HS3) mutations are compared to MycoSNP's as sets. Synonymous MycoSNP changes are dropped,
-   because CorgiSNPs reports only MODERATE/HIGH impact changes.
-6. **Compare SNPs** (clade-specific).
-   - **Convert MycoSNP calls.** Each clade's MycoSNP `finalfiltered.vcf.gz` is converted into the
-     same per-position table as CorgiSNPs' `full.csv`, against that clade's reference. This uses
-     the unchanged upstream converter in `bin/mycosnp_corgisnps_snpdists/`.
-   - **Mask low-coverage positions.** Positions where the sample's MycoSNP gVCF has fewer than
-     `--min_depth` (10) reads or no genotype are set to N, because MycoSNP made no real call there.
-   - **Compare.** Every position is compared: accuracy compares the chosen
-     CorgiSNPs replicate to MycoSNP, and precision compares each pair of replicates. A sample or
-     pair agrees when it has fewer than `--snp_diff_threshold` (10) alt-allele differences.
-   - **Reference mismatches.** A sample placed on different clade references by the two pipelines
-     is reported, not compared.
-7. **Gather evidence.** For each accuracy SNP difference, the read evidence from the MycoSNP gVCF
-   and the CorgiSNPs VCF is written side by side, with an assessment of which call it supports.
-8. **Report.** Everything is written to `--outdir`. Samples missing an input are listed with the reason
-   in `missing_samples.csv`; they are never dropped silently.
+## How the comparison is made
 
-### Reused work
+### 1. Link samples
 
-With `-resume`, Nextflow reuses every finished step whose inputs, settings and scripts are unchanged.
-Validating another CorgiSNPs run against the same truth dataset therefore skips the MycoSNP
-conversions and gVCF masks already made. Launch from the same directory and keep its `work/` and
-`.nextflow/` directories for this to apply.
+A CorgiSNPs or MycoSNP name belongs to a key sample when it equals the key name, or starts or ends
+with it next to `-`, `_` or `.`: `AR1101-WA-SH1347-260918` belongs to `AR1101`. If several key names
+fit, the longest is used. CorgiSNPs results that belong to the same key sample are its replicates.
 
-Files the earlier `run_validation.sh` left in a truth dataset (`clade-specific/*/mycosnp_full.csv*`,
-`validation_cache/`) are no longer used and can be deleted.
+### 2. Apply QC and choose what to compare
 
-### AWS Batch
+- **Accuracy** compares one CorgiSNPs result per sample to MycoSNP. Results that fail QC are set
+  aside, then the first remaining name in natural order is used (`-rep2` before `-rep10`). The choice
+  never depends on the results. A sample with no passing result is excluded.
+- **Precision** compares every pair of replicates, so *n* replicates give *n*(*n* − 1)/2 pairs. A pair
+  is excluded if either replicate fails QC.
 
-Add your executor settings with `-c your.config` and use an `s3://` work directory. AWS Batch cannot
-clear the entrypoint of the published image (`corgisnps-validation:1.0`), so build an image from the
-`Dockerfile` here, which has none, push it to your registry and pass it with `--container`.
+### 3. Compare clade and FKS1
 
-## Troubleshooting
+**Clade.** Both values are reduced to `Clade <roman numeral>` (`cladeII-GCF_003013715.1…` and
+`clade 2` both become `Clade II`) and must be equal.
 
-When a step fails, Nextflow prints its command, its error output and its work directory. To rerun it
-on its own, `cd` to that directory and run `bash .command.run`. `.command.err` holds the step's log;
-add `--log_level DEBUG` for more detail.
+**FKS1.** Each result becomes a set of protein changes, such as `{p.Ser639Phe}`, and the two sets must
+be identical. One extra or missing mutation is a disagreement; two empty sets agree. Synonymous
+MycoSNP changes are removed first, because CorgiSNPs reports only moderate and high impact changes.
 
-A MycoSNP VCF that cannot be read or converted does not stop the validation: that clade's samples
-are listed in `missing_samples.csv`.
+| Missing value | Result |
+|---|---|
+| Accuracy: MycoSNP has no value | not evaluable (left out of the denominator) |
+| Accuracy: MycoSNP has a value, CorgiSNPs does not | disagreement |
+| Precision: neither replicate has a value | not evaluable |
+| Precision: only one replicate has a value | disagreement |
 
-## Outputs (`--outdir`)
+### 4. Convert MycoSNP calls to one base per position
+
+Each clade's `finalfiltered.vcf.gz` is expanded to the layout of CorgiSNPs' `full.csv`: one row for
+every position of the reference, one column per sample. This uses the unchanged upstream converter in
+`bin/mycosnp_corgisnps_snpdists/`. A sample's base is:
+
+| In the VCF | Base written |
+|---|---|
+| No record at the position | reference base |
+| Record not passing `FILTER` | `N` |
+| Reference genotype | reference base |
+| SNP with `DP` ≥ `--min_depth` | alternate base |
+| SNP with `DP` < `--min_depth` | `N` |
+| Missing or heterozygous genotype | `N` |
+| Insertion or deletion | `N` at the record's position |
+
+The row's `FILTER` is then set, using the first that applies:
+
+- `above_max_amb_samples`: more samples are `N` than 10% of the samples in the VCF (rounded down, at
+  least 1)
+- `ambiguous_reference`: the reference base is `N`
+- `constant`: no SNP was found at the position
+
+### 5. Mask positions MycoSNP could not call
+
+The VCF lists only positions that vary in some sample, so step 4 writes the reference base everywhere
+else, even where MycoSNP had no reads. Each accuracy sample's gVCF, which covers the whole genome, is
+used to correct this. A MycoSNP base is treated as `N` when:
+
+- no gVCF record covers the position
+- the genotype is missing
+- depth is below `--min_depth`: `MIN_DP` for reference blocks, `DP` for variant records
+- `GQ` is below `--gvcf_min_gq`
+- the position lies inside a called deletion
+
+Only MycoSNP calls are masked, so precision is not affected.
+
+### 6. Compare SNPs
+
+A `full.csv` is assigned to the clade whose reference contains its contigs. Samples are compared only
+when both sides use the same reference; otherwise the sample is reported as `reference_mismatch` and
+not counted.
+
+Every reference position is put into one category, checked in this order:
+
+| Check | Counted as |
+|---|---|
+| 1. Either file has `ambiguous_reference` | `positions_excluded_ambiguous_reference` |
+| 2. MycoSNP row has `above_max_amb_samples`, or a CorgiSNPs row has `below_min_cf` | `positions_skipped_N` |
+| 3. Position is masked (accuracy only) | `positions_skipped_N`, and `positions_masked_by_gvcf` |
+| 4. Either base is `N`, `.` or blank | `positions_skipped_N` |
+| 5. Anything else | `positions_compared` |
+
+When both rows are `constant`, check 4 is skipped: neither pipeline found a SNP there, so the position is
+counted as compared and matching. This includes the position of an insertion or deletion, which
+[the conversion](#4-convert-mycosnp-calls-to-one-base-per-position) writes as `N`.
+
+The compared positions are then split by whether each base is an alternate (differs from the
+reference):
+
+| First (MycoSNP or replicate A) | Second (CorgiSNPs or replicate B) | Counted as |
+|---|---|---|
+| reference | reference | agreement |
+| alternate | same alternate | `concordant_alt` |
+| alternate | reference | `mycosnp_alt_only` or `a_alt_only` |
+| reference | alternate | `corgisnps_alt_only` or `b_alt_only` |
+| alternate | different alternate | `different_alt_alleles` |
+
+```
+total_differences  = first alt only + second alt only + different_alt_alleles
+alt_sites_compared = concordant_alt + total_differences
+agrees on SNPs     = total_differences < --snp_diff_threshold
+```
+
+In the result tables these columns start with `snp_`.
+
+### 7. Gather evidence
+
+For each accuracy SNP difference, the gVCF and tagged VCF records at that position are written side by
+side. A variant record starting at the position is preferred, then a reference block, then any other
+record that spans it. Each pipeline's record gets one assessment:
+
+| Assessment | Meaning |
+|---|---|
+| `supports_mycosnp`, `supports_corgisnps`, `supports_both`, `supports_neither` | the call or calls that the record's genotype matches |
+| `low_confidence_ref`, `low_confidence_alt` | `GQ` is below `--evidence_min_gq` |
+| `no_coverage`, `no_genotype`, `ambiguous_genotype` | no reads, no genotype, or a heterozygous or unclear one |
+| `within_deletion`, `within_called_deletion` | the base is deleted |
+| `not_covered_by_gvcf` | the gVCF has no record there |
+
+`_by_absence` is added when the CorgiSNPs VCF has no record there, which is read as a reference call.
+`_spanning_record` is added when the record only spans the position. This step explains differences; it
+does not change any count.
+
+## Metrics
+
+Each row of `validation_summary.csv` is one metric:
+
+```
+percent_agreement = 100 × agreements / comparisons
+```
+
+| Metric | Agreements | Comparisons |
+|---|---|---|
+| `clade` | same clade | samples or pairs with an evaluable clade |
+| `fks1_hotspot` | identical mutation sets | samples or pairs with an evaluable FKS1 result |
+| `snps` | fewer than `--snp_diff_threshold` differences | samples or pairs whose SNPs were compared |
+| `snp_positions` | `positions_compared` − `total_differences` | `positions_compared` |
+| `snp_alt_sites` | `concordant_alt` | `alt_sites_compared` |
+| `samples_evaluated` (accuracy) | samples compared | accuracy samples in the key |
+| `qc_status` (precision) | same QC outcome | all replicate pairs, including those failing QC |
+
+`snp_positions` and `snp_alt_sites` add up the counts of all samples or pairs before dividing. When
+more than one clade was compared, the three SNP metrics are repeated for each, e.g. `snps [Clade I]`.
+
+`snp_positions` is always close to 100% because almost every position matches the reference.
+`snp_alt_sites` looks only at positions where at least one side has a SNP, so it is the stricter
+measure. For example, a sample with 12,000,000 positions compared, 497 matching SNPs and 3
+differences gives:
+
+```
+snp_positions = 100 × (12,000,000 − 3) / 12,000,000 = 99.99998%   (reported as 100.0000)
+snp_alt_sites = 100 × 497 / (497 + 3)               = 99.4%
+snps          : 3 < 10, so the sample agrees
+```
+
+The `samples` column is the number of different samples compared. `not_evaluable` counts samples or
+pairs that passed QC but could not be compared for that metric.
+
+## Outputs
 
 | File | Contents |
 |---|---|
-| `validation_summary.csv` | agreements / comparisons for each metric: the headline results |
-| `accuracy_results.csv` | one row per accuracy sample: replicate used, clade, FKS1 and SNP results |
+| `validation_summary.csv` | the metrics above |
+| `accuracy_results.csv` | one row per accuracy sample: the replicate used, clade, FKS1 and SNP results |
 | `precision_results.csv` | one row per replicate pair |
-| `snp_differences.csv` | every SNP difference |
-| `snp_disagreement_evidence.csv` | read evidence from both pipelines at each accuracy SNP difference |
-| `snp_disagreement_summary.csv` | evidence assessments counted per sample |
-| `missing_samples.csv` | samples or analyses not compared, and why |
+| `snp_differences.csv` | every SNP difference, accuracy and precision |
+| `snp_disagreement_evidence.csv` | evidence from both pipelines at each accuracy SNP difference |
+| `snp_disagreement_summary.csv` | assessments counted per sample |
+| `missing_samples.csv` | samples or analyses that were not compared, and why |
 | `qc_failures.csv` | CorgiSNPs results failing QC |
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `main.nf` | the workflow: input checks and the order of the steps |
-| `modules/locate_inputs.nf` | finds the input files in the truth dataset and the run |
-| `modules/processes.nf` | the processes; each runs one command of `validation_steps.py` |
-| `nextflow.config` | default options, resources and container profiles |
-| `bin/validation_steps.py` | command line of the steps, and how results are defined |
-| `bin/corgisnps_validation/` | the implementation; see its `__init__.py` for what each module does |
+| `main.nf`, `modules/`, `nextflow.config` | the workflow, its processes and default options |
+| `bin/validation_steps.py`, `bin/corgisnps_validation/` | the calculations described above |
 | `bin/mycosnp_corgisnps_snpdists/` | upstream MycoSNP converter and comparison rules, unchanged |
-| `myco_variants.csv` | default clade → reference file names |
-| `Dockerfile`, `environment.yml` | the software the steps need: Python 3.11, scipy 1.11 |
-
-scipy is pinned below 1.12 because `vcfTools.py` uses `scipy.stats.binom_test`, which scipy 1.12
-removed.
+| `myco_variants.csv` | default clade references |
+| `Dockerfile`, `environment.yml` | the software needed: Python 3.11 and scipy 1.11 (scipy 1.12 removed a function `vcfTools.py` uses) |
