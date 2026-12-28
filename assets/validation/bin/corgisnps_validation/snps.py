@@ -9,17 +9,14 @@ import gzip
 import itertools
 import math
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from .cache import Cache, cache_key, file_stamp
-from .common import (LOG, is_gzip, load_module, open_text, peek_header_and_first_chrom, read_fasta_contigs,
+from .common import (LOG, is_gzip, open_text, peek_header_and_first_chrom, read_fasta_contigs,
                      vcf_sample_names)
 from .samples import SampleLinker, assigned, normalize_clade
 
@@ -48,8 +45,10 @@ DETAIL_FIELDS = ["component", "comparison_id", "sample_a", "sample_b", "chrom", 
 class WideCsv:
     """A CHROM,POS,FILTER,<ref>,<samples...> file (CorgiSNPs full.csv or converted MycoSNP VCF)."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, location: Optional[str] = None, index: int = 0):
         self.path = path
+        self.location = location or path  # where the file came from, before Nextflow staged it
+        self.index = index  # position among the run's full.csv files
         header, self.first_chrom = peek_header_and_first_chrom(path)
         non_meta = [c for c in header if c not in ("CHROM", "POS", "FILTER")]
         self.ref_column = non_meta[0] if non_meta else None
@@ -64,35 +63,28 @@ class WideCsv:
 class CladeSet:
     """One clade's MycoSNP variant input: its finalfiltered VCF and the reference it was called on."""
 
-    def __init__(self, clade_raw: str, vcf: str, reference: str, build_path: Optional[str] = None):
+    def __init__(self, clade_raw: str, vcf: str, reference: str):
         self.clade = normalize_clade(clade_raw) or clade_raw.strip()
         self.vcf = vcf
         self.reference = reference
-        self.build_path = build_path  # where to keep the converted CSV (default: the cache)
         self.contigs = set(read_fasta_contigs(reference))
-        self.myco_csv = None  # type: Optional[WideCsv]
-        self.corgi_full = []  # type: List[WideCsv]
         self.error = None  # type: Optional[str]
         try:
             self.vcf_samples = vcf_sample_names(vcf)  # type: List[str]
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, EOFError) as error:
             self.vcf_samples = []
             self.error = "unreadable VCF: {}".format(error)
             LOG.error("%s MycoSNP VCF %s is unreadable (%s)", self.clade, vcf, error)
 
-    @property
-    def slug(self) -> str:
-        return re.sub(r"[^A-Za-z0-9]+", "_", self.clade).strip("_")
 
-
-def load_clade_sets(specs: List[Tuple[str, str, str, Optional[str]]]) -> List[CladeSet]:
-    """Clade-specific MycoSNP inputs found in the truth dataset: (clade, vcf, reference, build path)."""
+def load_clade_sets(specs: List[Tuple[str, str, str]]) -> List[CladeSet]:
+    """Clade-specific MycoSNP inputs found in the truth dataset: (clade, vcf, reference)."""
     sets = []  # type: List[CladeSet]
-    for clade, vcf, reference, build_path in specs:
+    for clade, vcf, reference in specs:
         for path in (vcf, reference):
             if not os.path.isfile(path):
                 raise SystemExit("Not found for {}: {}".format(clade, path))
-        new = CladeSet(clade, vcf, reference, build_path)
+        new = CladeSet(clade, vcf, reference)
         for other in sets:
             if other.clade == new.clade:
                 raise SystemExit("{} was given more than once".format(new.clade))
@@ -110,19 +102,18 @@ def assign_references(corgi_full: List[WideCsv], clade_sets: List[CladeSet]) -> 
         hits = [s for s in clade_sets if wide.first_chrom in s.contigs]
         if hits:
             wide.clade_set = hits[0]
-            hits[0].corgi_full.append(wide)
-            LOG.info("%s is on the %s reference (%d samples)", wide.path, hits[0].clade, len(wide.samples))
+            LOG.info("%s is on the %s reference (%d samples)", wide.location, hits[0].clade, len(wide.samples))
         else:
             LOG.warning("%s (first contig %r) matches no contig in any MycoSNP reference (%s); "
                         "it is used for precision only. Check that the CorgiSNPs and MycoSNP references "
-                        "use the same contig names.", wide.path, wide.first_chrom,
+                        "use the same contig names.", wide.location, wide.first_chrom,
                         "; ".join("{}: {}".format(s.clade, ", ".join(sorted(s.contigs)[:3]) +
                                                   (", ..." if len(s.contigs) > 3 else ""))
                                   for s in clade_sets))
 
 
 # ---------------------------------------------------------------------------
-# MycoSNP VCF -> wide CSV (cached)
+# MycoSNP VCF -> wide CSV
 # ---------------------------------------------------------------------------
 
 def _decompress_if_needed(path: str, dest_dir: str, label: str) -> str:
@@ -136,78 +127,23 @@ def _decompress_if_needed(path: str, dest_dir: str, label: str) -> str:
     return out
 
 
-def _run_converter(converter: str, vcf: str, reference: str, ref_column: str, max_amb: int, min_depth: int,
-                   out_csv: str) -> None:
-    """Mirror run_mycosnp_vs_corgisnps.py: decompress, then run the converter."""
-    with tempfile.TemporaryDirectory(prefix="validate_corgisnps_") as tmp:
-        cmd = [sys.executable, converter, _decompress_if_needed(vcf, tmp, "vcf"),
-               "--reference", _decompress_if_needed(reference, tmp, "reference"),
-               "--max_amb_samples", str(max_amb), "--min_depth", str(min_depth),
-               "--reference-column-name", ref_column]
-        LOG.info("Running: %s", " ".join(cmd))
-        with open(out_csv, "w") as out:
-            subprocess.run(cmd, check=True, stdout=out)
-
-
-def _build_record(path: str) -> str:
-    return path + ".build.json"
-
-
-def _is_built(path: str, key: str) -> bool:
-    try:
-        return os.path.isfile(path) and Cache.read_json(_build_record(path)).get("key") == key
-    except (OSError, ValueError):
-        return False
-
-
-def prepare_myco_csvs(clade_sets: List[CladeSet], converter: str, cache: Cache, min_depth: int,
-                      build_all: bool = False) -> None:
-    """Convert each clade's VCF against its own reference (upstream converter, max_amb_samples =
-    floor(10% of the VCF's samples), min 1, reference column "REF").
-
-    The result goes to the clade's build_path (truth-dataset layout) or the cache. It is rebuilt only
-    when its build record shows a different VCF, reference, converter or setting. Clades without a
-    CorgiSNPs full.csv are skipped unless build_all is set."""
-    vcftools = os.path.join(os.path.dirname(converter), "vcfTools.py")
-    for clade_set in clade_sets:
-        if clade_set.error:
-            continue
-        if not clade_set.corgi_full and not build_all:
-            clade_set.error = ("not converted: no CorgiSNPs full.csv is on the {} reference "
-                               "(contig names did not match)".format(clade_set.clade))
-            LOG.warning("No CorgiSNPs full.csv is on the %s reference; %s not converted",
-                        clade_set.clade, clade_set.vcf)
-            continue
-        try:
-            if not clade_set.vcf_samples:
-                raise SystemExit("VCF has no samples: {}".format(clade_set.vcf))
-            max_amb = max(1, math.floor(len(clade_set.vcf_samples) * 0.1))
-            key = cache_key("mycosnp_full", file_stamp(clade_set.vcf), file_stamp(clade_set.reference),
-                            file_stamp(converter), file_stamp(vcftools) if os.path.isfile(vcftools) else None,
-                            MYCO_REF_COLUMN, max_amb, min_depth)
-            out_csv = clade_set.build_path or cache.path("mycosnp_full", clade_set.slug, key, ".csv")
-            if _is_built(out_csv, key):
-                LOG.info("Reusing %s MycoSNP conversion %s", clade_set.clade, out_csv)
-            else:
-                LOG.info("Converting %s (%d samples, max_amb_samples=%d, min_depth=%d) -> %s", clade_set.vcf,
-                         len(clade_set.vcf_samples), max_amb, min_depth, out_csv)
-                os.makedirs(os.path.dirname(os.path.abspath(out_csv)), exist_ok=True)
-                with cache.writing(out_csv) as tmp:
-                    _run_converter(converter, clade_set.vcf, clade_set.reference, MYCO_REF_COLUMN, max_amb,
-                                   min_depth, tmp)
-                    if WideCsv(tmp).first_chrom not in clade_set.contigs:
-                        raise ValueError("{} does not start on a {} reference contig".format(
-                            out_csv, clade_set.clade))
-                cache.write_json(_build_record(out_csv), {
-                    "key": key, "clade": clade_set.clade, "vcf": clade_set.vcf, "reference": clade_set.reference,
-                    "samples": len(clade_set.vcf_samples), "max_amb_samples": max_amb, "min_depth": min_depth})
-            wide = WideCsv(out_csv)
-        except (subprocess.CalledProcessError, OSError, ValueError, SystemExit) as error:
-            clade_set.error = "conversion failed: {}".format(error)
-            LOG.error("%s MycoSNP VCF unusable (%s); its samples are reported as missing", clade_set.clade, error)
-            continue
-        wide.clade_set = clade_set
-        clade_set.myco_csv = wide
+def convert_myco_vcf(clade_set: CladeSet, converter: str, min_depth: int, out_csv: str, tmp: str) -> None:
+    """Convert a clade's VCF against its own reference, as run_mycosnp_vs_corgisnps.py does (upstream
+    converter, max_amb_samples = floor(10% of the VCF's samples), min 1, reference column "REF")."""
+    if not clade_set.vcf_samples:
+        raise ValueError(clade_set.error or "VCF has no samples: {}".format(clade_set.vcf))
+    max_amb = max(1, math.floor(len(clade_set.vcf_samples) * 0.1))
+    LOG.info("Converting %s (%d samples, max_amb_samples=%d, min_depth=%d)", clade_set.vcf,
+             len(clade_set.vcf_samples), max_amb, min_depth)
+    cmd = [sys.executable, converter, _decompress_if_needed(clade_set.vcf, tmp, "vcf"),
+           "--reference", _decompress_if_needed(clade_set.reference, tmp, "reference"),
+           "--max_amb_samples", str(max_amb), "--min_depth", str(min_depth),
+           "--reference-column-name", MYCO_REF_COLUMN]
+    LOG.info("Running: %s", " ".join(cmd))
+    with open(out_csv, "w") as out:
+        subprocess.run(cmd, check=True, stdout=out)
+    if WideCsv(out_csv).first_chrom not in clade_set.contigs:
+        raise ValueError("{} does not start on a {} reference contig".format(out_csv, clade_set.clade))
 
 
 # ---------------------------------------------------------------------------
@@ -241,9 +177,19 @@ class SnpComparison:
         self.differences = []
 
 
+@dataclass(eq=False)
+class SnpGroup:
+    """Comparisons that read the same pair of files, made in one pass over them."""
+    component: str
+    wide_a: Optional[WideCsv]  # precision: replicate A's full.csv; accuracy: None, clade_set's converted VCF
+    wide_b: WideCsv
+    clade_set: Optional[CladeSet]
+    items: List[Tuple[int, SnpComparison]] = field(default_factory=list)  # (row index, comparison)
+
+
 def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_sets: List[CladeSet],
-                         myco_clades: Dict[str, str], linker: SampleLinker):
-    """Return {(path_a, path_b, component): [(row_index, SnpComparison)]}.
+                         myco_clades: Dict[str, str], linker: SampleLinker) -> List[SnpGroup]:
+    """Group the comparisons to make by the files they read; rows that cannot be compared get a status.
 
     A comparison is only made between files on the same clade reference."""
     corgi_index = {}  # type: Dict[str, WideCsv]
@@ -251,7 +197,7 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
         for sample in wide.samples:
             if sample in corgi_index:
                 LOG.warning("Sample %s in multiple full.csv files (%s, %s); using the first",
-                            sample, corgi_index[sample].path, wide.path)
+                            sample, corgi_index[sample].location, wide.location)
                 continue
             corgi_index[sample] = wide
 
@@ -280,7 +226,13 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
                 if low in col.lower() or col.lower() in low]
         return "; similar unlinked VCF names: " + ", ".join(near[:5]) if near else ""
 
-    groups = defaultdict(list)
+    groups = {}  # type: Dict[tuple, SnpGroup]
+
+    def group(component, wide_a, wide_b, clade_set) -> List[Tuple[int, SnpComparison]]:
+        first = clade_set.clade if wide_a is None else wide_a.path
+        return groups.setdefault((first, wide_b.path, component),
+                                 SnpGroup(component, wide_a, wide_b, clade_set)).items
+
     for i, row in enumerate(acc_rows):
         if not assigned(row, "snps"):
             row["snp_status"] = "not_assigned"
@@ -310,7 +262,7 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
             row["snp_status"] = "corgisnps_reference_not_in_mycosnp_sets"
             row["snp_detail"] = ("{} is in the MycoSNP {} VCF, but its CorgiSNPs full.csv ({}, first contig {!r}) "
                                  "matches no MycoSNP reference contig".format(
-                                     sample, "/".join(s.clade for s, _ in hits), corgi_wide.path,
+                                     sample, "/".join(s.clade for s, _ in hits), corgi_wide.location,
                                      corgi_wide.first_chrom))
             continue
         match = [(s, col) for s, col in hits if s is corgi_set]
@@ -319,18 +271,9 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
                 corgi_set.clade, "/".join(s.clade for s, _ in hits))
             continue
         clade_set, myco_col = match[0]
-        if clade_set.myco_csv is None:
-            row["snp_status"] = "mycosnp_vcf_unavailable"
-            row["snp_detail"] = "{}: {}".format(clade_set.clade, clade_set.error or "not converted")
-            continue
-        if myco_col not in clade_set.myco_csv.samples:
-            row["snp_status"] = "mycosnp_vcf_unavailable"
-            row["snp_detail"] = "{} missing from {}; rerun without --reuse-converted".format(
-                myco_col, clade_set.myco_csv.path)
-            continue
         # MycoSNP (truth) is file A, CorgiSNPs is file B - same orientation as the upstream script.
         comp = SnpComparison("acc{}".format(i), "accuracy", myco_col, row["corgisnps_sample"])
-        groups[(clade_set.myco_csv.path, corgi_wide.path, "accuracy")].append((i, comp))
+        group("accuracy", None, corgi_wide, clade_set).append((i, comp))
 
     for i, row in enumerate(prec_rows):
         if not assigned(row, "snps"):
@@ -353,8 +296,8 @@ def plan_snp_comparisons(acc_rows, prec_rows, corgi_full: List[WideCsv], clade_s
             continue
         row["snp_reference"] = wa.reference_label
         comp = SnpComparison("prec{}".format(i), "precision", row["replicate_a"], row["replicate_b"])
-        groups[(wa.path, wb.path, "precision")].append((i, comp))
-    return groups
+        group("precision", wa, wb, wa.clade_set).append((i, comp))
+    return list(groups.values())
 
 
 # ---------------------------------------------------------------------------
@@ -531,69 +474,3 @@ class SnpEngine:
             handle_a.close()
             if not same_file:
                 handle_b.close()
-
-
-# ---------------------------------------------------------------------------
-# Orchestration
-# ---------------------------------------------------------------------------
-
-@dataclass
-class SnpResults:
-    accuracy: Dict[int, SnpComparison]  # accuracy row index -> comparison
-    precision: Dict[int, SnpComparison]
-    clade_sets: List[CladeSet]
-
-
-# masker(comparisons, accuracy row indexes, reference contigs) gives accuracy comparisons a mask
-Masker = Callable[[List[SnpComparison], List[int], Set[str]], None]
-
-
-def run_snp_comparisons(acc_rows: List[Dict], prec_rows: List[Dict], corgi_full_paths: List[str],
-                        clade_sets: List[CladeSet], myco_clades: Dict[str, str], linker: SampleLinker,
-                        snpdists_dir: str, cache: Cache, min_depth: int, progress_every: int,
-                        details_path: Optional[str], collect_differences: bool,
-                        masker: Optional[Masker], build_all: bool = False) -> SnpResults:
-    comparer = os.path.join(snpdists_dir, COMPARER_NAME)
-    converter = os.path.join(snpdists_dir, CONVERTER_NAME)
-    for needed in (comparer, converter):
-        if not os.path.isfile(needed):
-            raise SystemExit("Not found: {} (set --snpdists-dir)".format(needed))
-    upstream = load_module(comparer, "compare_mycosnp_corgisnps")
-
-    corgi_full = []  # type: List[WideCsv]
-    for path in corgi_full_paths:
-        try:
-            corgi_full.append(WideCsv(path))
-        except (OSError, ValueError) as error:
-            LOG.error("Cannot read CorgiSNPs full.csv %s (%s); skipped", path, error)
-    assign_references(corgi_full, clade_sets)
-    prepare_myco_csvs(clade_sets, converter, cache, min_depth, build_all)
-
-    results = SnpResults({}, {}, clade_sets)
-    details_handle = open(details_path, "w", newline="") if details_path else None
-    try:
-        details_writer = None
-        if details_handle is not None:
-            details_writer = csv.DictWriter(details_handle, fieldnames=DETAIL_FIELDS)
-            details_writer.writeheader()
-        engine = SnpEngine(upstream, progress_every, details_writer)
-        groups = plan_snp_comparisons(acc_rows, prec_rows, corgi_full, clade_sets, myco_clades, linker)
-        for (path_a, path_b, component), items in groups.items():
-            comps = [c for _, c in items]
-            accuracy = component == "accuracy"
-            for comp in comps:
-                comp.collect = collect_differences and accuracy
-            if accuracy and masker is not None:
-                contigs = next((cs.contigs for cs in clade_sets
-                                if cs.myco_csv is not None and cs.myco_csv.path == path_a), set())
-                masker(comps, [i for i, _ in items], contigs)
-            force_a = upstream.MYCO_FORCE_N_FILTER if accuracy else upstream.CORGI_FORCE_N_FILTER
-            engine.run_group(path_a, path_b, force_a, upstream.CORGI_FORCE_N_FILTER, comps)
-            target = results.accuracy if accuracy else results.precision
-            for i, comp in items:
-                comp.mask = None  # free the intervals
-                target[i] = comp
-    finally:
-        if details_handle is not None:
-            details_handle.close()
-    return results

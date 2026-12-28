@@ -15,7 +15,6 @@ reported as overlapping records.
 """
 
 import bisect
-import fnmatch
 import math
 import os
 import re
@@ -80,26 +79,10 @@ def vcf_stem(path: str) -> str:
     return name
 
 
-def find_files(roots: Sequence[str], patterns: Sequence[str]) -> List[str]:
-    """Files under each root (recursively) whose name matches any pattern; a root may be a file."""
-    found = []  # type: List[str]
-    for root in roots:
-        if os.path.isfile(root):
-            found.append(root)
-            continue
-        if not os.path.isdir(root):
-            LOG.warning("Not found: %s", root)
-            continue
-        for directory, _, names in os.walk(root):
-            for name in sorted(names):
-                if any(fnmatch.fnmatch(name, p) for p in patterns):
-                    found.append(os.path.join(directory, name))
-    return sorted(set(found))
-
-
 class SampleVcf(object):
-    def __init__(self, path: str):
+    def __init__(self, path: str, location: Optional[str] = None):
         self.path = path
+        self.location = location or path  # where the file came from, before Nextflow staged it
         self.stem = vcf_stem(path)
         self.error = None  # type: Optional[str]
         try:
@@ -117,20 +100,21 @@ class SampleVcf(object):
         if len(self.samples) == 1:
             return 0
         raise ValueError("{} has {} samples and none named {}".format(
-            self.path, len(self.samples), " or ".join(names)))
+            self.location, len(self.samples), " or ".join(names)))
 
 
 class VcfIndex(object):
     """Maps sample names to single-sample VCFs, by #CHROM sample name or by file name."""
 
-    def __init__(self, paths: Iterable[str], label: str, linker=None):
+    def __init__(self, paths: Iterable[Tuple[str, str]], label: str, linker=None):
+        """`paths` are (staged path, original location)."""
         self.label = label
-        self.files = [SampleVcf(p) for p in paths]
+        self.files = [SampleVcf(path, location) for path, location in paths]
         self.by_name = defaultdict(list)  # type: Dict[str, List[SampleVcf]]
         self.by_base = defaultdict(list)  # type: Dict[str, List[SampleVcf]]
         for vcf in self.files:
             if vcf.error:
-                LOG.warning("%s %s is unreadable (%s); ignored", label, vcf.path, vcf.error)
+                LOG.warning("%s %s is unreadable (%s); ignored", label, vcf.location, vcf.error)
                 continue
             names = set(vcf.samples) | {vcf.stem}
             for name in names:
@@ -150,7 +134,7 @@ class VcfIndex(object):
         a sample may have VCFs on several references (e.g. a clade-specific one and one called
         against the FKS1/AMR reference). Files without ##contig lines are used if nothing matches."""
         fallback = None  # first candidates found, used when none is on the reference
-        for hits, label in self._candidates(names, base):
+        for hits, label in self.candidates(names, base):
             if not contigs:
                 return self._pick(hits, label)
             fallback = fallback or (hits, label)
@@ -159,7 +143,7 @@ class VcfIndex(object):
                     return self._pick(subset, label)
         return self._pick(*fallback) if fallback else (None, "")
 
-    def _candidates(self, names: Sequence[str], base: Optional[str]):
+    def candidates(self, names: Sequence[str], base: Optional[str]):
         for name in names:
             if self.by_name.get(name):
                 yield self.by_name[name], name
@@ -172,10 +156,10 @@ class VcfIndex(object):
             yield self.by_base[base], base
 
     def _pick(self, hits: List[SampleVcf], name: str) -> Tuple[Optional[SampleVcf], str]:
-        unique = sorted({h.path: h for h in hits}.values(), key=lambda h: h.path)
+        unique = sorted({h.location: h for h in hits}.values(), key=lambda h: h.location)
         if len(unique) > 1:
             note = "{} {} files match {}: {}; using the first".format(
-                len(unique), self.label, name, ", ".join(h.path for h in unique))
+                len(unique), self.label, name, ", ".join(h.location for h in unique))
             LOG.warning(note)
             return unique[0], note
         return unique[0], ""

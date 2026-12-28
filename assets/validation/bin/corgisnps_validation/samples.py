@@ -214,15 +214,17 @@ class CorgiRecord:
         return self.qc_status.strip().upper() in pass_values
 
 
-def load_corgi_summaries(paths: List[str], linker: SampleLinker
+def load_corgi_summaries(paths: List[Tuple[str, str]], linker: SampleLinker
                          ) -> Tuple[Dict[str, List[CorgiRecord]], List[CorgiRecord]]:
-    """Return ({key sample: [records]}, [every record, linked or not])."""
+    """Return ({key sample: [records]}, [every record, linked or not]).
+
+    `paths` are (staged path, original location); results name the original location."""
     by_base = defaultdict(list)  # type: Dict[str, List[CorgiRecord]]
     all_records = []  # type: List[CorgiRecord]
     seen = {}  # type: Dict[str, str]
-    for path in paths:
+    for staged, path in paths:
         try:
-            rows = read_table(path)
+            rows = read_table(staged)
         except (OSError, ValueError) as error:
             LOG.error("Cannot read CorgiSNPs summary %s (%s); skipped", path, error)
             continue

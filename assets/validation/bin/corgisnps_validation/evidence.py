@@ -1,13 +1,11 @@
-"""gVCF masks for SNP comparisons and the SNP disagreement evidence report."""
+"""The SNP disagreement evidence report."""
 
-import os
 from collections import OrderedDict, defaultdict
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from . import vcf as vcf_evidence
-from .cache import Cache, cache_key, file_stamp
 from .common import LOG
-from .snps import Masker, SnpComparison
+from .snps import SnpComparison
 
 EVIDENCE_SITE_FIELDS = ["sample", "mycosnp_sample", "corgisnps_sample", "snp_reference", "chrom", "pos",
                         "ref", "mycosnp_call", "corgisnps_call", "difference_type", "mycosnp_filter",
@@ -19,70 +17,13 @@ ACCURACY_DIFFERENCE_NAMES = {"a_alt_only": "mycosnp_alt_only", "b_alt_only": "co
 MASK_PROBLEM_STATUSES = ("no_gvcf", "gvcf_unreadable", "gvcf_wrong_reference")
 
 
-def index_vcfs(roots: List[str], patterns: List[str], label: str, linker=None
-               ) -> Optional[vcf_evidence.VcfIndex]:
-    if not roots:
-        return None
-    return vcf_evidence.VcfIndex(vcf_evidence.find_files(roots, patterns), label, linker)
-
-
-# ---------------------------------------------------------------------------
-# gVCF masks
-# ---------------------------------------------------------------------------
-
-def load_mask(vcf: vcf_evidence.SampleVcf, names: List[str], cache: Cache, min_depth: int, min_gq: int,
-              block_depth: str) -> vcf_evidence.CallableMask:
-    """Callability mask for one gVCF, read from the cache when the gVCF and settings are unchanged."""
-    column = vcf.column_for(names)
-    key = cache_key("gvcf_mask", file_stamp(vcf.path), column, min_depth, min_gq, block_depth,
-                    file_stamp(vcf_evidence.__file__))
-    path = cache.path("gvcf_mask", vcf.stem, key, ".json")
-    if os.path.isfile(path):
-        LOG.info("Reusing cached gVCF mask %s", path)
-        return vcf_evidence.CallableMask.from_json(vcf.path, cache.read_json(path), min_depth, min_gq, block_depth)
-    mask = vcf_evidence.CallableMask.from_vcf(vcf, names, min_depth, min_gq, block_depth)
-    cache.write_json(path, mask.to_json())
-    return mask
-
-
-def make_masker(gvcfs: vcf_evidence.VcfIndex, acc_rows: List[Dict], cache: Cache, min_depth: int, min_gq: int,
-                block_depth: str) -> Masker:
-    """Return a callback giving each accuracy comparison a mask from its MycoSNP sample's gVCF."""
-
-    def masker(comps: List[SnpComparison], row_indexes: List[int], contigs: Set[str]) -> None:
-        for comp, i in zip(comps, row_indexes):
-            sample = acc_rows[i]["sample"]
-            vcf, note = gvcfs.find([comp.col_a, sample], sample, contigs)
-            if vcf is None:
-                comp.mask_status, comp.mask_detail = "no_gvcf", "no gVCF found; MycoSNP calls not masked"
-                LOG.warning("No MycoSNP gVCF for %s; its SNP comparison is not masked", sample)
-                continue
-            try:
-                mask = load_mask(vcf, [comp.col_a, sample], cache, min_depth, min_gq, block_depth)
-            except (OSError, ValueError, EOFError, IndexError, KeyError) as error:
-                comp.mask_status, comp.mask_detail = "gvcf_unreadable", "{}: {}".format(vcf.path, error)
-                LOG.error("Cannot read MycoSNP gVCF %s (%s); %s not masked", vcf.path, error, sample)
-                continue
-            if contigs and not mask.contigs() & contigs:
-                comp.mask_status = "gvcf_wrong_reference"
-                comp.mask_detail = "{} has no contigs of the comparison reference; not masked".format(vcf.path)
-                LOG.warning("%s: %s", sample, comp.mask_detail)
-                continue
-            comp.mask = mask.cursor()
-            comp.mask_status = "applied"
-            comp.mask_detail = "{} ({}){}".format(vcf.path, mask.describe(), "; " + note if note else "")
-            LOG.info("%s: gVCF mask from %s (%s)", sample, vcf.path, mask.describe())
-
-    return masker
-
-
 # ---------------------------------------------------------------------------
 # Disagreement evidence
 # ---------------------------------------------------------------------------
 
 def _sample_evidence(index: Optional[vcf_evidence.VcfIndex], names: List[str], base: Optional[str],
                      targets: Dict[str, List[int]], label: str):
-    """Return (vcf path or '', note, {(chrom, pos): [records]} or None, failure evidence or None)."""
+    """Return (vcf location or '', note, {(chrom, pos): [records]} or None, failure evidence or None)."""
     if index is None:
         return "", "", None, None
     vcf, note = index.find(names, base, set(targets))
@@ -91,13 +32,13 @@ def _sample_evidence(index: Optional[vcf_evidence.VcfIndex], names: List[str], b
     if vcf.contigs and not any(c in vcf.contigs for c in targets):
         reason = "{} is on a different reference (contigs {})".format(
             label, ", ".join(sorted(vcf.contigs)[:3]) + (", ..." if len(vcf.contigs) > 3 else ""))
-        return vcf.path, note, None, vcf_evidence.unavailable("wrong_reference", reason)
+        return vcf.location, note, None, vcf_evidence.unavailable("wrong_reference", reason)
     try:
-        LOG.info("Reading %s %s for %d site(s)", label, vcf.path, sum(len(v) for v in targets.values()))
-        return vcf.path, note, vcf_evidence.collect_records(vcf, names, targets), None
+        LOG.info("Reading %s %s for %d site(s)", label, vcf.location, sum(len(v) for v in targets.values()))
+        return vcf.location, note, vcf_evidence.collect_records(vcf, names, targets), None
     except (OSError, ValueError, EOFError, IndexError) as error:
-        LOG.error("Cannot read %s %s (%s)", label, vcf.path, error)
-        return vcf.path, note, None, vcf_evidence.unavailable("unreadable", "unreadable: {}".format(error))
+        LOG.error("Cannot read %s %s (%s)", label, vcf.location, error)
+        return vcf.location, note, None, vcf_evidence.unavailable("unreadable", "unreadable: {}".format(error))
 
 
 def build_disagreement_evidence(acc_rows: List[Dict], acc_comps: Dict[int, SnpComparison],

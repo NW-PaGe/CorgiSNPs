@@ -311,7 +311,7 @@ def build_qc_report(all_records: List[CorgiRecord], key, pass_values: Set[str], 
         if not components:
             handling = "not in key"
         elif include_qc_fail:
-            handling = "included (--include-qc-fail)"
+            handling = "included (--include_qc_fail)"
         else:
             handling = "excluded from comparisons"
         out.append(OrderedDict(zip(QC_FIELDS, (

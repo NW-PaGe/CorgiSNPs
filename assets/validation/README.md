@@ -12,22 +12,42 @@ dataset and compare their `validation_summary.csv` files.
 
 ## Quick start
 
+Needs Nextflow 25.10 or later and Docker (or Singularity, Apptainer, Podman or Conda).
+
 ```bash
-# TRUTH RUN OUTDIR; TRUTH and RUN can each be a local directory or s3://
-./run_validation.sh s3://bucket/truth_dataset s3://bucket/corgisnps/run1 results/run1
+# From a clone of this repository. truth and corgi can each be a local directory or s3://
+nextflow -C assets/validation/nextflow.config run assets/validation \
+    -profile docker \
+    --truth s3://bucket/truth_dataset \
+    --corgi s3://bucket/corgisnps/run1 \
+    --outdir results/run1 \
+    -resume
 ```
 
-`run_validation.sh` needs only Docker: it runs the validation in the image
-`public.ecr.aws/o8h2f0o1/corgisnps-validation:1.0`, which has Python, scipy and the AWS CLI. To use
-your own build, run `docker build -t corgisnps-validation .` in this directory, then
-`export IMAGE=corgisnps-validation`.
+`-C` makes Nextflow read only the validation's settings. Without it, launching from the repository
+root also loads the CorgiSNPs pipeline's own `nextflow.config`, which does not work here.
 
-Options after the three paths are passed to `validate_corgisnps.py` (e.g. `--min-depth 15`). For
-the full list run `docker run --rm $IMAGE --help`.
+`--truth` and `--corgi` are the only inputs. Every file the validation uses is found inside them,
+so nothing else needs to be given. The truth dataset and the run are never written to.
 
-TRUTH and RUN are the only inputs. Each can be a local directory or an `s3://` location; this is
-detected from the path. S3 locations are downloaded as needed, and local directories are read
-in place. Every file the validation uses is found inside them, so nothing else needs to be given.
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--qc_pass_values` | `PASS` | `qc_status` values that pass, comma-separated |
+| `--include_qc_fail` | `false` | keep CorgiSNPs samples failing QC |
+| `--sample_regex` | | regex with a `(?P<sample>...)` group to extract sample names |
+| `--keep_synonymous` | `false` | keep synonymous MycoSNP FKS1 changes |
+| `--skip_snps` | `false` | skip the genome-wide SNP comparisons |
+| `--min_depth` | `10` | minimum depth for MycoSNP calls |
+| `--snp_diff_threshold` | `10` | a sample or pair agrees with fewer differences than this |
+| `--gvcf_mask` | `true` | treat positions a MycoSNP gVCF could not call as N |
+| `--gvcf_min_gq` | `1` | gVCF records with GQ below this are masked |
+| `--gvcf_block_depth` | `min` | depth of gVCF reference blocks: `min` or `median` |
+| `--evidence_min_gq` | `20` | evidence report: genotypes with GQ below this are low confidence |
+| `--container` | see `nextflow.config` | container image |
+
+A misspelled or invalid option stops the run before any work is done.
 
 ## Setting up
 
@@ -83,26 +103,31 @@ The run's CorgiSNPs output directory, as written by the pipeline. The validation
 CorgiSNPs sample names are linked to key samples by prefix or suffix. A name matches when it
 equals a key sample, or starts or ends with it next to `-`, `_` or `.`. For example
 `AR1101-WA-SH1347-260918` links to `AR1101`. If your names don't follow this, pass
-`--sample-regex` with a `(?P<sample>...)` group.
+`--sample_regex` with a `(?P<sample>...)` group.
 
 **Precision replicates** are samples that appear more than once in the run and link to the same key
 sample, e.g. `AR1102-rep1` and `AR1102-rep2`.
 
 ### 3. AWS access (S3 inputs only)
 
-`run_validation.sh` passes every `AWS_*` variable that is set (access keys, session token,
-profile, region) into the container and mounts `~/.aws` read-only. Credentials that work for
-`aws s3 ls` on the host therefore work in the container. Only the files the validation reads are
-downloaded, into `WORK_DIR` (default `validation_work` in the current directory). Files that are
-already up to date are not downloaded again.
+Nextflow reads S3 itself, with the credentials in the `AWS_*` environment variables or `~/.aws`.
+Only the files the validation reads are downloaded, into the Nextflow work directory.
 
 ## How the process works
 
-1. **Locate inputs.** Find the files above in the truth dataset and the run, downloading them from
-   S3 first if needed.
+| Process | Runs once per | Steps below |
+|---|---|---|
+| `PLAN_COMPARISONS` | validation | 2–5, and which files are compared in 6 |
+| `CONVERT_MYCOSNP` | clade with accuracy samples to compare | 6, conversion |
+| `MASK_GVCF` | accuracy sample | 6, masking |
+| `COMPARE_SNPS` | clade, separately for accuracy and precision | 6, comparison |
+| `COLLECT_EVIDENCE` | clade with accuracy samples to compare | 7 |
+| `REPORT` | validation | 8 |
+
+1. **Locate inputs.** Find the files above in the truth dataset and the run.
 2. **Link samples.** Match CorgiSNPs and MycoSNP sample names to the key samples.
 3. **Apply QC.** CorgiSNPs results whose `qc_status` is not `PASS` are excluded and listed in
-   `qc_failures.csv`. Use `--include-qc-fail` to keep them.
+   `qc_failures.csv`. Use `--include_qc_fail` to keep them.
 4. **Choose one replicate per accuracy sample.** A run contains every sequencing attempt, so a
    sample can appear several times, including failed attempts that were sequenced again. Exactly
    one replicate per accuracy sample is compared to MycoSNP, chosen after QC:
@@ -122,43 +147,45 @@ already up to date are not downloaded again.
 6. **Compare SNPs** (clade-specific).
    - **Convert MycoSNP calls.** Each clade's MycoSNP `finalfiltered.vcf.gz` is converted into the
      same per-position table as CorgiSNPs' `full.csv`, against that clade's reference. This uses
-     the unchanged upstream converter in `mycosnp_corgisnps_snpdists/`.
+     the unchanged upstream converter in `bin/mycosnp_corgisnps_snpdists/`.
    - **Mask low-coverage positions.** Positions where the sample's MycoSNP gVCF has fewer than
-     `--min-depth` (10) reads or no genotype are set to N, because MycoSNP made no real call there.
+     `--min_depth` (10) reads or no genotype are set to N, because MycoSNP made no real call there.
    - **Compare.** Every position is compared: accuracy compares the chosen
      CorgiSNPs replicate to MycoSNP, and precision compares each pair of replicates. A sample or
-     pair agrees when it has fewer than `--snp-diff-threshold` (10) alt-allele differences.
+     pair agrees when it has fewer than `--snp_diff_threshold` (10) alt-allele differences.
    - **Reference mismatches.** A sample placed on different clade references by the two pipelines
      is reported, not compared.
 7. **Gather evidence.** For each accuracy SNP difference, the read evidence from the MycoSNP gVCF
    and the CorgiSNPs VCF is written side by side, with an assessment of which call it supports.
-8. **Report.** Everything is written to OUTDIR. Samples missing an input are listed with the reason
+8. **Report.** Everything is written to `--outdir`. Samples missing an input are listed with the reason
    in `missing_samples.csv`; they are never dropped silently.
 
 ### Reused work
 
-The first validation against a truth dataset builds each clade's converted MycoSNP calls
-(`clade-specific/<clade>/mycosnp_full.csv`, with a `.build.json` record) and the gVCF masks
-(`validation_cache/`). These are written into the local truth directory, or into its download
-under `WORK_DIR` for an S3 truth dataset. Later runs reuse them, so keep the same `WORK_DIR` between
-runs. A file is rebuilt only when its inputs or settings change. A local truth directory is
-mounted writable in the container for this reason.
+With `-resume`, Nextflow reuses every finished step whose inputs, settings and scripts are unchanged.
+Validating another CorgiSNPs run against the same truth dataset therefore skips the MycoSNP
+conversions and gVCF masks already made. Launch from the same directory and keep its `work/` and
+`.nextflow/` directories for this to apply.
+
+Files the earlier `run_validation.sh` left in a truth dataset (`clade-specific/*/mycosnp_full.csv*`,
+`validation_cache/`) are no longer used and can be deleted.
+
+### AWS Batch
+
+Add your executor settings with `-c your.config` and use an `s3://` work directory. AWS Batch cannot
+clear the entrypoint of the published image (`corgisnps-validation:1.0`), so build an image from the
+`Dockerfile` here, which has none, push it to your registry and pass it with `--container`.
 
 ## Troubleshooting
 
-Every external command is printed before it runs, so a failing step can be rerun on its own:
+When a step fails, Nextflow prints its command, its error output and its work directory. To rerun it
+on its own, `cd` to that directory and run `bash .command.run`. `.command.err` holds the step's log;
+add `--log_level DEBUG` for more detail.
 
-| Printed as | Command |
-|---|---|
-| `+ docker run ...` (first line) | the container run, from `run_validation.sh` |
-| `Running: aws s3 sync ...` | each S3 download |
-| `Running: ... vcfSnpsToFasta_genomewide_fullcsv.py ...` | each clade's MycoSNP VCF conversion |
+A MycoSNP VCF that cannot be read or converted does not stop the validation: that clade's samples
+are listed in `missing_samples.csv`.
 
-To look around inside the image, rerun the printed `docker run` with `--entrypoint bash -it` added
-before the image name, and drop the arguments after it. Add `--log-level DEBUG` after the three
-paths for more detail.
-
-## Outputs (OUTDIR)
+## Outputs (`--outdir`)
 
 | File | Contents |
 |---|---|
@@ -175,12 +202,15 @@ paths for more detail.
 
 | File | Purpose |
 |---|---|
-| `run_validation.sh` | validates one run in the Docker image: mounts local paths, passes AWS credentials |
-| `Dockerfile` | the image: Python 3.11, scipy 1.11, the AWS CLI; entry point `validate_corgisnps.py` |
-| `validate_corgisnps.py` | entry point and full option list (`--help`) |
-| `corgisnps_validation/` | the implementation; see its `__init__.py` for what each module does |
-| `mycosnp_corgisnps_snpdists/` | upstream MycoSNP converter and comparison rules, unchanged |
+| `main.nf` | the workflow: input checks and the order of the steps |
+| `modules/locate_inputs.nf` | finds the input files in the truth dataset and the run |
+| `modules/processes.nf` | the processes; each runs one command of `validation_steps.py` |
+| `nextflow.config` | default options, resources and container profiles |
+| `bin/validation_steps.py` | command line of the steps, and how results are defined |
+| `bin/corgisnps_validation/` | the implementation; see its `__init__.py` for what each module does |
+| `bin/mycosnp_corgisnps_snpdists/` | upstream MycoSNP converter and comparison rules, unchanged |
 | `myco_variants.csv` | default clade → reference file names |
+| `Dockerfile`, `environment.yml` | the software the steps need: Python 3.11, scipy 1.11 |
 
 scipy is pinned below 1.12 because `vcfTools.py` uses `scipy.stats.binom_test`, which scipy 1.12
 removed.

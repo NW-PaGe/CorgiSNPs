@@ -6,7 +6,7 @@ import importlib.util
 import logging
 from typing import Dict, Iterable, List, Optional, Set, TextIO, Tuple
 
-LOG = logging.getLogger("validate_corgisnps")
+LOG = logging.getLogger("corgisnps_validation")
 
 
 def is_gzip(path: str) -> bool:
