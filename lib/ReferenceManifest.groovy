@@ -12,7 +12,7 @@
 // The directory holds manifest.yml plus one sub-directory per species entry,
 // named by the entry's 'name', with one folder per file field:
 //
-//   reference_db/
+//   species_config/
 //     manifest.yml
 //     candidozyma_auris/
 //       assembly/GCA_016772135.1.fna.gz

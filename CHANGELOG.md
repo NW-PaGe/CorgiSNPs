@@ -15,6 +15,7 @@ Initial release of NW-PaGe/corgisnps, created with the [nf-core](https://nf-co.r
 
 ### `Changed`
 
+- The bundled reference set has moved from `assets/reference_db/` to `assets/species_config/`. The `--reference_db` parameter keeps its name.
 - The minimum Nextflow version is now 26.04.0, as required by nf-schema 2.8.0. The deprecated `manifest.defaultBranch` has been removed.
 - The maximum read position bias score (`max_read_pos_bias`, freebayes `RPP`) is now 40 instead of 30, both as the run-level default and for _C. auris_ in the reference manifest.
 - The validation in `assets/validation` is now a Nextflow pipeline. It replaces `run_validation.sh`; options are written with underscores (e.g. `--min_depth`), and `-resume` replaces the cache in the truth dataset.

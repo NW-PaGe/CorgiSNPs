@@ -5,7 +5,7 @@
 # One entry per species. Each entry's files live in a directory named after its
 # `name`, next to this manifest, with one folder per file type:
 #
-#   reference_db/
+#   species_config/
 #     manifest.yml
 #     candidozyma_auris/
 #       assembly/GCA_016772135.1.fna.gz
