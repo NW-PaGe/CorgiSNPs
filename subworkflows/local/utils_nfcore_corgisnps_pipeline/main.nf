@@ -124,7 +124,8 @@ workflow PIPELINE_COMPLETION {
                 plaintext_email,
                 outdir,
                 monochrome_logs,
-                multiqc_reports.getVal(),
+                // Unbound when the run fails before MultiQC; getVal() would then block forever
+                multiqc_reports.isBound() ? multiqc_reports.getVal() : [],
             )
         }
 

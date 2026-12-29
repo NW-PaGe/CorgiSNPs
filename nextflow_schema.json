@@ -167,7 +167,7 @@
                 "ncbi_stats": {
                     "type": "string",
                     "format": "file-path",
-                    "default": "{projectDir}/assets/ncbi_stats/2026-02-10_ncbi-fungal-sp.json",
+                    "default": "{projectDir}/assets/ncbi_stats/2026-10-01_ncbi-fungal-sp.json",
                     "description": "Genome statistics for fungal species hosted on NCBI"
                 },
                 "reference_db": {
