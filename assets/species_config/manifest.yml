@@ -1,5 +1,5 @@
 # ==============================================================================
-# Reference database manifest
+# Species configuration manifest
 # ==============================================================================
 #
 # One entry per species. Each entry's files live in a directory named after its

@@ -3,8 +3,8 @@
 //
 // Place this file in the pipeline's lib/ directory; Nextflow loads it automatically.
 //
-//   def manifest = ReferenceManifest.load(params.reference_db)          // validate
-//   def manifest = ReferenceManifest.load(params.reference_db, false)   // skip validation
+//   def manifest = ReferenceManifest.load(params.species_config)          // validate
+//   def manifest = ReferenceManifest.load(params.species_config, false)   // skip validation
 //
 //   manifest.records  one map per subtype (see below)
 //   manifest.errors   list of problems; empty when the directory is valid
@@ -19,7 +19,7 @@
 //       annotation/GCA_016772135.1.gff.gz
 //
 // File fields (assembly, annotation) are looked up first as written (absolute, or
-// relative to the launch directory), then at <reference_db>/<name>/<field>/<file>.
+// relative to the launch directory), then at <species_config>/<name>/<field>/<file>.
 //
 // Each record contains every field from its species entry (except 'subtypes')
 // plus every field from the subtype itself; if both define a field, the
@@ -330,7 +330,7 @@ class ReferenceManifest {
     //
     // Locations checked for a file field, in order:
     //   1. the path exactly as written (absolute, or relative to the launch directory)
-    //   2. <reference_db>/<name>/<field>/<path>, e.g. candidozyma_auris/annotation/GCA_016772135.1.gff.gz
+    //   2. <species_config>/<name>/<field>/<path>, e.g. candidozyma_auris/annotation/GCA_016772135.1.gff.gz
     //
     static List<Path> candidates(String value, Path speciesDir, String field) {
         return [ Nextflow.file(value) as Path, speciesDir.resolve(field).resolve(value) ]

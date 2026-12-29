@@ -34,10 +34,10 @@ workflow PREPARE {
     // Load the reference manifest (validated unless --validate_refs false).
     // A manifest that can't be read at all is always reported.
     // -------------------------------------------------------------------------
-    def ref_db = ReferenceManifest.load(params.reference_db, params.validate_refs as boolean)
+    def ref_db = ReferenceManifest.load(params.species_config, params.validate_refs as boolean)
 
     if( ref_db.errors )
-        error "Invalid reference directory '${params.reference_db}':\n" + ref_db.errors.collect { "  - ${it}" }.join('\n')
+        error "Invalid species configuration directory '${params.species_config}':\n" + ref_db.errors.collect { "  - ${it}" }.join('\n')
 
     // Report species/subtype settings that differ from the run-level parameters
     def overrides = ReferenceManifest.describeOverrides(ref_db.records, params)
