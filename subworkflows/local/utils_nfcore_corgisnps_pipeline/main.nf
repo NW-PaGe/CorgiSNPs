@@ -124,7 +124,8 @@ workflow PIPELINE_COMPLETION {
                 plaintext_email,
                 outdir,
                 monochrome_logs,
-                multiqc_reports.getVal(),
+                // Unbound when the run fails before MultiQC; getVal() would then block forever
+                multiqc_reports.isBound() ? multiqc_reports.getVal() : [],
             )
         }
 
@@ -149,6 +150,11 @@ workflow PIPELINE_COMPLETION {
 // Check and validate pipeline parameters
 //
 def validateInputParameters() {
+    // Renamed in v1.0.0. Stop rather than silently using the bundled species configuration.
+    if (params.containsKey('reference_db')) {
+        error("ERROR: '--reference_db' has been renamed to '--species_config'. Update your command, params file, or config.")
+    }
+
     // PHYLO and the --push copy both live under variant calling, so neither
     // touches the database when --variants is false.
     def needs_db_phylo = params.variants && params.phylo
