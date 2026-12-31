@@ -8,17 +8,22 @@ Validates one CorgiSNPs run against MycoSNP, the reference ("truth") pipeline, a
 
 ## Usage
 
+Needs Nextflow 25.10 or later. Clone the repository, then run the validation from the directory that
+contains the clone, not from inside it:
+
 ```bash
-# From a clone of this repository; needs Nextflow 25.10 or later
-nextflow -C assets/validation/nextflow.config run assets/validation \
+git clone https://github.com/NW-PaGe/CorgiSNPs.git
+
+nextflow run CorgiSNPs/assets/validation \
     -profile docker \
     --truth <truth dataset> \
     --corgi <CorgiSNPs output directory> \
     --outdir <results>
 ```
 
-Use `-C` as shown. Without it, the CorgiSNPs pipeline's own `nextflow.config` can be loaded as well,
-which does not work here.
+Nextflow automatically uses the `nextflow.config` next to the validation `main.nf`. It also reads any
+`nextflow.config` in the directory you run from, so running from the top of the clone loads the
+CorgiSNPs pipeline's own config as well, which does not work here.
 
 | Option | Default | Used for |
 |---|---|---|
